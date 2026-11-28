@@ -29,9 +29,10 @@ candidate's own name. Two consequences of that are worth naming:
   from the data, never a plan against rows somebody else's rule left behind.
 
 The window is the one thing the caller chooses, and it is bounded by what
-the measurement can read: a year of aggregates for most shapes, 90 days for
-the plant's daily yield (the forecast it is short of is kept that long), 30
-days for the duty-cycle signal (the one that reads the bus archive itself).
+the measurement can read: a year of aggregates for most shapes, for a daily
+yield as far as the stored series of its expectation reaches (three years
+of satellite irradiance, 90 days of forecast), 30 days for the duty-cycle
+signal (the one that reads the bus archive itself).
 Each kind declares its own. A window past it would read a shortened past and
 report fewer episodes than the rule really produced — the one wrong answer a
 back-test must not give — so it is refused rather than trimmed.
@@ -111,7 +112,8 @@ def backtest_fault(
     a copy of a declared fault with a threshold moved. `weeks` is how far
     back to measure, in whole weeks off the aggregate's frontier. `site` is
     needed only by the deviation kind, whose rooms and plant are the site's,
-    and a candidate's rooms are held against it as a loaded file's are.
+    and a candidate's rooms and planes are held against it as a loaded
+    file's are.
 
     Everything that cannot be measured is an error naming what to fix, never
     an empty result: a candidate the schema rejects, an `external` fault

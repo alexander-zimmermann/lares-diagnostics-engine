@@ -305,10 +305,12 @@ def test_a_kind_declaring_its_own_plan_is_planned_by_it() -> None:
 
 
 def _empty_fold(
-    *,
     fault_name: str,
     measured: Measured[Any],
     open_rows: Sequence[OpenEpisodeRow],
+    history_scores: Sequence[float],
+    frontier: datetime,
+    /,
 ) -> tuple[Episode, ...]:
     return ()
 

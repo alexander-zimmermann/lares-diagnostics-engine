@@ -72,6 +72,11 @@ carries:
   dropped where the scope resolves, logged, not reported. `volume`
   declares none, and neither does a `deviation` that names an
   `expectation`, nor `consistency`, whose roles are its query.
+- `references` — the numbers a healthy subject is declared by, never
+  derived from history: a `drift` fault's healthy level per device, and
+  the `performance_ratio` per plane and calendar month (`jan` … `dec`) of
+  a `deviation` judged against `satellite_radiation` — for exactly the
+  planes of the site, which is checked wherever both files are loaded.
 - `roles` — where a kind names channels by role, each a `LIKE` pattern:
   `deviation`'s `reference` and `gate`, the `recovery` drift's three
   airs, `consistency`'s `summary` and `members`.
@@ -123,7 +128,7 @@ a room of the site wherever both are loaded (`check_against_site`).
 | `duration`   | A device draws current for longer than its declared limit. | device |
 | `drift`      | CUSUM against a healthy reference pinned in the entry, never derived from history. `signal` picks the series: `standby` (mA), `duty_cycle` (%), `recovery` (%, the one that walks downward), `unexplained_rain` (%, the hours a rain sensor reads wet while the stored weather shows no precipitation). | device, or one GA |
 | `consistency` | A summary channel disagrees with the members beneath it in the ETS building tree (the catalog's `space_path`) for at least `min_hours`: on while every member is off, or off while one is on. A room status against its lights, a floor's against every light on the floor; members are never the summaries below. | one GA |
-| `deviation`  | A value sits too far under its reference: a room against its setpoint while a gate holds, or the plant's daily yield — the plausible rises of each declared inverter's counter between hourly closes, summed — against a named `expectation` (`forecast_solar`). | room, or one GA |
+| `deviation`  | A value sits too far under its reference: a room against its setpoint while a gate holds, or a daily yield — the plausible rises of an inverter's counter between hourly closes — against a named `expectation`: `satellite_radiation` (per roof plane: the stored satellite irradiance × the plane's kWp × its declared `performance_ratio` for the month) or `forecast_solar` (the plant against its forecast). The mean shortfall over the judged days of the trailing `window_days` (at most the 30 days a scheduled run reads) is what is held against `min_shortfall_pct`; a day whose expectation is under the gate is unjudged, and a plane without enough judged days holds its episode. The planes roll up onto the plant's address. | room, or one GA |
 | `volume`     | More than N episodes in seven days, over the engine's own episode stream. Declared last, so the count includes what this run just wrote. | one GA |
 | `external`   | Basalte detects and delivers itself; the engine reads the severity writes back off the bus archive, from a per-fault read cursor, and only records. Nothing is published. | — |
 
@@ -206,9 +211,10 @@ in it can write a row or reach the bus.
 
 Anything unmeasurable is an error naming what to fix, never an empty result.
 The window is bounded by what the measurement can read, and each kind
-declares its own: a year of aggregates for most, 90 days for the plant's
-daily yield (as long as its stored forecast lives), 30 days for the
-duty-cycle signal (the one that reads the bus archive itself). Severities are
+declares its own: a year of aggregates for most, for a daily yield as far
+as its expectation's stored series reaches (three years of satellite
+irradiance, 90 days of forecast), 30 days for the duty-cycle signal (the
+one that reads the bus archive itself). Severities are
 the ones a rule without history produces, so what a candidate is judged by is
 the peak score — [backtest.py](src/lares_diagnostics_engine/backtest.py) says
 why, and what the single-pass window does and does not promise.

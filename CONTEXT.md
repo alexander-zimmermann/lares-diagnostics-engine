@@ -120,9 +120,13 @@ How a fault is measured. Every fault has exactly one:
   freezer in a 27 °C kitchen is not iced for running 89 % of the day;
 - **deviation** — a value sits too far under its declared reference. Two
   shapes, told apart by what the fault declares that reference as: rooms
-  against a channel of the house while a gate condition holds, or the
-  plant's daily yield against a model named in the entry — its declared
-  **expectation**, swappable there without touching the comparison;
+  against a channel of the house while a gate condition holds, or a
+  daily yield against a model named in the entry — its declared
+  **expectation**, swappable there without touching the comparison. The
+  expectation says whom it expects something of: each plane against its
+  satellite reference, or the plant against its forecast. What is held
+  against the declared shortfall is the **level** — the mean shortfall
+  over the judged days of a trailing window of days;
 - **volume** — more than N incidents in a week, measured over the engine's
   own episode stream;
 - **external** — Basalte detects and delivers the fault itself; the engine

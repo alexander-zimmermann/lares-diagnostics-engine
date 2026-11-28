@@ -4,7 +4,8 @@ Both shapes of the kind. For rooms, every test feeds invented hourly values
 for a room's channel triple (value, reference, gate) — the value on the
 channel the site names for the room, the other two off the fault's scope;
 for the daily yield,
-invented days of kWh and an invented forecast curve. Each asserts only what
+invented days of kWh per plane, invented satellite hours and an invented
+forecast curve. Each asserts only what
 comes out: the series, which buckets or days count, observations with their
 scores, the current state, the published payload, or a resolution error
 naming the room. The shared reconciliation is `test_reconcile`'s; no
@@ -14,6 +15,7 @@ cluster, no live database.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
+from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -21,15 +23,17 @@ import pytest
 from lares_diagnostics_engine.deviation import (
     DAY,
     PLANT,
-    YIELD_POLICY,
+    Expected,
+    Judged,
+    PlantPublish,
     Room,
     RoomBucket,
     RoomPublish,
     RoomState,
     YieldDay,
-    YieldState,
+    YieldRule,
+    awaiting_recovery,
     classify,
-    classify_yield,
     cold_buckets,
     credit_rises,
     daily_energy,
@@ -37,19 +41,31 @@ from lares_diagnostics_engine.deviation import (
     day_frontier,
     dead_value_gas,
     deviation_observations,
+    fold_yield,
     inverter_yields,
+    irradiation_days,
+    judge,
     judged_days,
     payload_yield,
+    performance_ratios,
+    plan_yield,
     publish_for,
-    publish_for_plant,
     resolve_rooms,
     room_series,
-    yield_observations,
+    satellite_expected_kwh,
+    yield_frontier,
+    yield_levels,
 )
-from lares_diagnostics_engine.episodes import EpisodePolicy, fold_observations
-from lares_diagnostics_engine.faults import DeviationExpectation, Roles, RoomRule
+from lares_diagnostics_engine.episode_store import OpenEpisodeRow
+from lares_diagnostics_engine.episodes import Episode, EpisodePolicy, fold_observations
+from lares_diagnostics_engine.faults import MONTHS, Roles, RoomRule, parse_entry
+from lares_diagnostics_engine.reconcile import Measured, Plan
 from lares_diagnostics_engine.silence import Channel
-from lares_diagnostics_engine.site import Plane
+from lares_diagnostics_engine.site import Location, Plane, Site
+
+if TYPE_CHECKING:
+    import psycopg
+    from psycopg.rows import DictRow
 
 _T0 = datetime(2026, 8, 30, 10, 0, tzinfo=UTC)
 _HOUR = timedelta(hours=1)
@@ -427,24 +443,14 @@ def test_three_cold_hours_become_one_episode_with_few_events() -> None:
 
 # --- the daily-yield shape -------------------------------------------------
 #
-# Days of invented kWh and an invented forecast curve, never a database: a
-# known bad day must fire, and the cloudy days around it must not.
+# Days of invented kWh per plane, never a database: a plane short for a
+# week must fire, and the plane beside it must not.
 
 _DAY0 = datetime(2026, 6, 1, 0, 0, tzinfo=UTC)
-_MIN_SHORTFALL = 35.0
-_FORECAST = DeviationExpectation.FORECAST_SOLAR
 
 
 def _day(n: int) -> datetime:
     return _DAY0 + n * DAY
-
-
-def _days(pairs: dict[int, tuple[float, float]]) -> list[YieldDay]:
-    """One `YieldDay` per (actual, expected) pair, keyed by day offset."""
-    return [
-        YieldDay(day=_day(n), actual_kwh=actual, expected_kwh=expected)
-        for n, (actual, expected) in sorted(pairs.items())
-    ]
 
 
 def _curve(*points: tuple[datetime, float]) -> list[tuple[datetime, float]]:
@@ -695,112 +701,500 @@ class TestJudgedDays:
         assert day.shortfall_pct == 35.0
 
 
-class TestYieldObservations:
-    def test_a_known_bad_day_fires_and_cloudy_days_stay_quiet(self) -> None:
-        # The acceptance case: the forecast is already weather-adjusted, so
-        # a cloudy day that met its lowered expectation is not a fault, and
-        # a day that made a third of it is.
-        days = _days({0: (7.0, 8.0), 1: (12.0, 40.0), 2: (30.0, 34.0)})
-        [observation] = yield_observations(days, _MIN_SHORTFALL)
-        assert observation.subject == PLANT
-        assert observation.time == _day(1)
-        assert observation.value == pytest.approx(70.0)
-        # The score is the shortfall in units of the declared minimum.
-        assert observation.score == pytest.approx(2.0)
+# The rule the fault declares: the five-day rule of the satellite reference.
+_RULE = YieldRule(
+    min_shortfall_pct=15.0, window_days=5, min_window_fraction=0.8, min_expected_kwh=7.5
+)
+
+_ENTRY = {
+    "name": "pv_underperformance",
+    "sentence": "Eine Dachfläche hat über die letzten 5 Tage im Schnitt zu wenig erzeugt.",
+    "unit": "× des erlaubten Fehlbetrags",
+    "kind": "deviation",
+    "expectation": "satellite_radiation",
+    "parameters": {
+        "window_days": 5,
+        "min_window_fraction": 0.8,
+        "min_shortfall_pct": 15,
+        "min_expected_kwh": 7.5,
+    },
+    "references": {
+        "West": {"performance_ratio": dict.fromkeys(MONTHS, 0.7) | {"jun": 0.71, "aug": 0.68}},
+        "Ost": {"performance_ratio": dict.fromkeys(MONTHS, 0.72)},
+    },
+    "target": {"ga": "15/4/11"},
+}
+_FAULT = parse_entry(_ENTRY)
+
+
+def _plane(key: str, expected: dict[datetime, float]) -> Expected:
+    """One plane as the satellite expectation states it."""
+    return Expected(
+        subject=key.lower(), plane=key, inverter_ids=(1 if key == "West" else 2,), kwh=expected
+    )
+
+
+def _kwh(days: dict[int, float]) -> dict[datetime, float]:
+    """Day offset → kWh, as a series by day."""
+    return {_day(n): value for n, value in days.items()}
+
+
+def _judge(
+    key: str, actual: dict[int, float], expected: dict[int, float], *, frontier: int
+) -> Judged:
+    return judge(_plane(key, _kwh(expected)), _kwh(actual), _RULE, _day(frontier))
+
+
+def _episodes(*judged: Judged, frontier: int) -> tuple[Episode, ...]:
+    """The judged subjects through the shape's own fold, as a run at that
+    frontier would fold them."""
+    measured = Measured(
+        states={j.state.subject: j.state for j in judged},
+        observations=tuple(o for j in judged for o in j.observations),
+        dataless=frozenset(j.state.subject for j in judged if j.dataless),
+        record={},
+    )
+    return fold_yield("pv_underperformance", measured, (), (), _day(frontier))
+
+
+# Eighteen days that each expected 30 kWh of a plane. The west makes half
+# of it from day 5 to day 11 — a week — and is repaired on day 12; the east
+# runs a few percent under its expectation throughout, as a healthy plane
+# does.
+_EXPECTED_30 = dict.fromkeys(range(18), 30.0)
+_WEST_HALVED = {n: 15.0 if 5 <= n <= 11 else 30.0 for n in range(18)}
+_EAST_HEALTHY = dict.fromkeys(range(18), 28.5)
+
+
+class TestAPlaneShortForAWeek:
+    def test_the_west_fires_on_the_second_short_day(self) -> None:
+        # One halved day in five is a mean of 10 %, under the line; the
+        # second makes it 20 %.
+        west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=16)
+        first = west.observations[0]
+        assert first.subject == "west"
+        assert first.time == _day(6)
+        assert first.value == pytest.approx(20.0)
+        # The score is the level in units of the declared minimum.
+        assert first.score == pytest.approx(20.0 / 15.0)
+
+    def test_its_last_observation_comes_two_judged_days_after_the_repair(self) -> None:
+        # Repaired on day 12: the window still holds four halved days then,
+        # three on day 13, two on day 14 — and one, under the line, on 15.
+        west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=16)
+        assert west.observations[-1].time == _day(14)
+        assert west.observations[-1].value == pytest.approx(20.0)
+        assert [o.time for o in west.observations] == [_day(n) for n in range(6, 15)]
+
+    def test_the_east_stays_quiet(self) -> None:
+        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
+        assert east.observations == ()
+        assert east.state.short_since is None
+        assert east.dataless is False
+
+    def test_the_week_is_one_episode_on_the_west_alone(self) -> None:
+        west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=17)
+        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
+        [episode] = _episodes(west, east, frontier=17)
+        assert episode.subject == "west"
+        assert episode.started_at == _day(6)
+        assert episode.last_seen_at == _day(14)
+        # Days 15 and 16 were judged and under the line — a measured
+        # recovery, decided on the first run past them.
+        assert episode.ended_at == _day(16)
+        assert len(episode.events) <= 3
+
+    def test_while_short_the_state_names_the_day_the_level_and_the_onset(self) -> None:
+        west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=9)
+        state = west.state
+        assert (state.subject, state.plane) == ("west", "West")
+        assert state.day == _day(9)
+        assert (state.actual_kwh, state.expected_kwh) == (15.0, 30.0)
+        assert state.shortfall_pct == pytest.approx(50.0)
+        assert state.mean_shortfall_pct == pytest.approx(50.0)
+        assert state.short_since == _day(6)
+        assert state.judged_days == 10
+
+
+# 2026-08-18 expected 4.9 kWh of the west and 5.0 kWh of the east, under the
+# 7.5 kWh gate. Around it, five healthy days and then a plane at half.
+_AUG = datetime(2026, 8, 11, tzinfo=UTC)
+
+
+def _aug(day_of_month: int) -> datetime:
+    return _AUG.replace(day=day_of_month)
+
+
+def _august(dark_day_expected: float) -> Judged:
+    expected = {_aug(d): 30.0 for d in range(11, 21)} | {_aug(18): dark_day_expected}
+    actual = {_aug(d): 30.0 if d <= 15 else 15.0 for d in range(11, 21)} | {
+        _aug(18): dark_day_expected / 2
+    }
+    return judge(_plane("West", expected), actual, _RULE, _aug(20))
+
+
+class TestADayUnderTheGate:
+    @pytest.mark.parametrize("expected_kwh", [4.9, 5.0])
+    def test_the_dark_day_is_unjudged(self, expected_kwh: float) -> None:
+        judged = _august(expected_kwh)
+        assert _aug(18) not in {level.day for level in judged.state.levels}
+        assert judged.state.judged_days == 9
+
+    def test_it_neither_contributes_to_the_level_nor_resets_it(self) -> None:
+        judged = _august(4.9)
+        levels = {level.day: level.mean_shortfall_pct for level in judged.state.levels}
+        # The 19th looks back on the 15th (healthy) and three halved days:
+        # a mean over four judged days, the 18th not among them.
+        assert levels[_aug(19)] == pytest.approx(37.5)
+        assert levels[_aug(20)] == pytest.approx(50.0)
+        # The stretch that began on the 17th runs on across the dark day.
+        assert judged.state.short_since == _aug(17)
+        assert [o.time for o in judged.observations] == [_aug(17), _aug(19), _aug(20)]
+
+    def test_the_stretch_stays_one_episode_across_it(self) -> None:
+        judged = _august(4.9)
+        measured = Measured(
+            states={"west": judged.state},
+            observations=judged.observations,
+            dataless=frozenset(),
+            record={},
+        )
+        [episode] = fold_yield("pv_underperformance", measured, (), (), _aug(20))
+        assert (episode.started_at, episode.ended_at) == (_aug(17), None)
+
+
+def _yield_days(shortfalls: dict[int, float]) -> list[YieldDay]:
+    """Judged days by offset, each this many percent under an expected 30 kWh."""
+    return [
+        YieldDay(day=_day(n), actual_kwh=30.0 * (1 - pct / 100.0), expected_kwh=30.0)
+        for n, pct in sorted(shortfalls.items())
+    ]
+
+
+class TestTheLevel:
+    def test_four_judged_days_in_five_give_a_level(self) -> None:
+        days = _yield_days({0: 10.0, 1: 20.0, 3: 30.0, 4: 40.0})
+        [level] = yield_levels(days, _RULE)
+        assert level.day == _day(4)
+
+    def test_three_judged_days_in_five_give_none(self) -> None:
+        assert yield_levels(_yield_days({0: 10.0, 3: 30.0, 4: 40.0}), _RULE) == []
+
+    def test_the_level_is_the_mean_over_the_judged_days_only(self) -> None:
+        # Four days judged: divided by four, not by the five of the window.
+        days = _yield_days({0: 10.0, 1: 20.0, 3: 30.0, 4: 40.0})
+        [level] = yield_levels(days, _RULE)
+        assert level.mean_shortfall_pct == pytest.approx(25.0)
+
+    def test_a_day_six_days_back_is_outside_the_window(self) -> None:
+        days = _yield_days({0: 90.0, 1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0, 5: 0.0})
+        levels = {level.day: level.mean_shortfall_pct for level in yield_levels(days, _RULE)}
+        assert levels[_day(4)] == pytest.approx(18.0)
+        assert levels[_day(5)] == pytest.approx(0.0)
+
+    def test_a_day_over_its_expectation_pulls_the_mean_down(self) -> None:
+        days = _yield_days({0: 40.0, 1: 40.0, 2: -20.0, 3: -20.0})
+        [level] = yield_levels(days, _RULE)
+        assert level.mean_shortfall_pct == pytest.approx(10.0)
+
+    def test_the_days_before_the_window_fill_its_first_levels(self) -> None:
+        # Halved throughout, the window opening on day 6: its first day has
+        # a level from the four days before it, which carry none themselves.
+        halved = _kwh(dict.fromkeys(range(10), 15.0))
+        expected = _plane("West", _kwh(dict.fromkeys(range(10), 30.0)))
+        judged = judge(expected, halved, _RULE, _day(9), since=_day(6))
+        assert [o.time for o in judged.observations] == [_day(n) for n in range(6, 10)]
+        assert [level.day for level in judged.state.levels] == [_day(n) for n in range(6, 10)]
+        assert judged.state.judged_days == 4
+        assert judged.state.short_since == _day(6)
+
+    def test_a_standing_shortfall_under_the_line_never_fires(self) -> None:
+        actual = dict.fromkeys(range(18), 26.4)  # 12 % short, every day
+        judged = _judge("West", actual, _EXPECTED_30, frontier=16)
+        assert judged.observations == ()
 
     def test_exactly_the_declared_shortfall_already_counts(self) -> None:
-        [observation] = yield_observations(_days({0: (26.0, 40.0)}), _MIN_SHORTFALL)
-        assert observation.score == pytest.approx(1.0)
-
-    def test_a_day_over_its_expectation_is_never_a_fault(self) -> None:
-        assert yield_observations(_days({0: (48.0, 40.0)}), _MIN_SHORTFALL) == []
+        actual = dict.fromkeys(range(5), 25.5)
+        observations = _judge("West", actual, _EXPECTED_30, frontier=4).observations
+        assert [o.score for o in observations] == pytest.approx([1.0, 1.0])
 
 
-class TestClassifyYield:
-    def test_a_short_stretch_reaching_the_frontier(self) -> None:
-        days = _days({0: (38.0, 40.0), 1: (10.0, 40.0), 2: (12.0, 40.0)})
-        state = classify_yield(days, _MIN_SHORTFALL, _FORECAST, frontier=_day(2))
-        assert state.short_since == _day(1)
-        assert state.day == _day(2)
-        assert state.actual_kwh == 12.0
-        assert state.expected_kwh == 40.0
-        assert state.shortfall_pct == pytest.approx(70.0)
-        assert state.expectation is _FORECAST
-        assert state.min_shortfall_pct == _MIN_SHORTFALL
+# A plane at half from day 0 to day 6, then days nobody could judge.
+_HALVED_WEEK = dict.fromkeys(range(7), 15.0)
 
-    def test_a_plant_that_recovered_still_reports_its_last_day(self) -> None:
-        # The episode stays open for a few quiet days; a severity published
-        # in that window must still say what the last measured day did.
-        days = _days({0: (10.0, 40.0), 1: (39.0, 40.0)})
-        state = classify_yield(days, _MIN_SHORTFALL, _FORECAST, frontier=_day(1))
-        assert state.short_since is None
-        assert state.day == _day(1)
-        assert state.actual_kwh == 39.0
-        assert state.shortfall_pct == pytest.approx(2.5)
 
-    def test_a_window_with_nothing_judged_reports_no_day(self) -> None:
-        state = classify_yield([], _MIN_SHORTFALL, _FORECAST, frontier=_day(1))
-        assert state == YieldState(
-            expectation=_FORECAST, min_shortfall_pct=_MIN_SHORTFALL
+class TestDaysNobodyCouldJudge:
+    def test_three_judged_days_in_five_leave_the_plane_dataless(self) -> None:
+        # Days 7 and 8 are missing: the five days up to day 8 hold three.
+        judged = _judge("West", _HALVED_WEEK, _EXPECTED_30, frontier=8)
+        assert judged.dataless is True
+
+    def test_four_judged_days_in_five_do_not(self) -> None:
+        judged = _judge("West", _HALVED_WEEK, _EXPECTED_30, frontier=7)
+        assert judged.dataless is False
+
+    def test_the_open_episode_is_held_however_long_the_dark_stretch(self) -> None:
+        # Three weeks without a judged day: the calendar is far past the
+        # last observation, and nothing says the plane recovered.
+        judged = _judge("West", _HALVED_WEEK, _EXPECTED_30, frontier=27)
+        [episode] = _episodes(judged, frontier=27)
+        assert episode.last_seen_at == _day(6)
+        assert episode.ended_at is None
+        assert all(event.kind != "ended" for event in episode.events)
+
+    def test_one_judged_quiet_day_before_the_dark_stretch_is_not_a_recovery(self) -> None:
+        # The policy ends an episode on two quiet runs; one was measured.
+        actual = _HALVED_WEEK | dict.fromkeys(range(7, 12), 30.0)
+        expected = dict.fromkeys(range(12), 30.0)
+        judged = judge(_plane("West", _kwh(expected)), _kwh(actual), _RULE, _day(30))
+        quiet = [lv.day for lv in judged.state.levels if lv.mean_shortfall_pct < 15.0]
+        assert quiet == [_day(10), _day(11)]
+        [episode] = _episodes(judged, frontier=30)
+        # Two levels under the line followed the last observation.
+        assert episode.ended_at is not None
+
+        one_quiet = judge(
+            _plane("West", _kwh(dict.fromkeys(range(11), 30.0))),
+            _kwh(_HALVED_WEEK | dict.fromkeys(range(7, 11), 30.0)),
+            _RULE,
+            _day(30),
         )
+        [held] = _episodes(one_quiet, frontier=30)
+        assert held.ended_at is None
+
+    def test_a_recovery_after_the_dark_stretch_is_dated_where_it_was_measured(self) -> None:
+        # Healthy again from day 25: the first window with four judged days
+        # closes on day 28, and the second level under the line is day 29's.
+        actual = _HALVED_WEEK | dict.fromkeys(range(25, 32), 30.0)
+        expected = dict.fromkeys(actual, 30.0)
+        judged = judge(_plane("West", _kwh(expected)), _kwh(actual), _RULE, _day(31))
+        [episode] = _episodes(judged, frontier=31)
+        assert episode.last_seen_at == _day(6)
+        assert episode.ended_at == _day(29)
+        [ended] = [event for event in episode.events if event.kind == "ended"]
+        assert ended.time == _day(29)
+
+    def test_a_row_older_than_the_window_still_waits_for_the_second_quiet_level(self) -> None:
+        # The episode's observations lie before anything this run read:
+        # four healthy days make one level under the line, not a recovery.
+        row = OpenEpisodeRow(id=1, subject="west", severity=1)
+        healthy = dict.fromkeys(range(40, 44), 30.0)
+        one_level = judge(_plane("West", _kwh(healthy)), _kwh(healthy), _RULE, _day(43))
+        assert one_level.dataless is False
+        assert awaiting_recovery({"west": one_level}, [row]) == {"west"}
+
+        healthy[44] = 30.0
+        two_levels = judge(_plane("West", _kwh(healthy)), _kwh(healthy), _RULE, _day(44))
+        assert awaiting_recovery({"west": two_levels}, [row]) == frozenset()
+        # A plane nobody holds an episode on has nothing to wait for.
+        assert awaiting_recovery({"west": one_level}, []) == frozenset()
+
+    def test_the_first_judged_days_after_it_carry_the_episode_on(self) -> None:
+        # Still at half when the days come back: a fresh computed episode,
+        # which the reconciliation lays over the row that was held.
+        back = dict.fromkeys(range(27, 33), 15.0)
+        actual = _HALVED_WEEK | back
+        expected = dict.fromkeys(actual, 30.0)
+        judged = judge(_plane("West", _kwh(expected)), _kwh(actual), _RULE, _day(32))
+        earlier, latest = _episodes(judged, frontier=32)
+        assert earlier.ended_at is not None
+        assert (latest.started_at, latest.ended_at) == (_day(30), None)
 
 
-class TestPublishForPlant:
-    def test_the_payload_names_the_day_and_what_it_was_measured_against(self) -> None:
-        state = classify_yield(
-            _days({0: (12.0, 40.0)}), _MIN_SHORTFALL, _FORECAST, frontier=_day(0)
+class _Rows:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self._rows = rows
+
+    def fetchone(self) -> dict[str, object] | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[dict[str, object]]:
+        return self._rows
+
+
+class _FrontierConn:
+    """The two reads the frontier makes: the inverter aggregate's newest
+    bucket, and the newest complete satellite day per plane."""
+
+    def __init__(self, newest_bucket: datetime, satellite: dict[str, datetime]) -> None:
+        self._newest_bucket = newest_bucket
+        self._satellite = satellite
+
+    def execute(self, sql: str, _params: object = None) -> _Rows:
+        if "solaredge_inverter_1h" in sql:
+            return _Rows([{"newest": self._newest_bucket}])
+        assert "satellite_radiation" in sql
+        return _Rows([{"plane": k, "newest": day} for k, day in self._satellite.items()])
+
+
+_SITE = Site(
+    location=Location(latitude=50.62598, longitude=6.02435),
+    timezone="Europe/Berlin",
+    planes=_PLANES,
+)
+
+
+def _frontier(
+    newest_bucket: datetime, satellite: dict[str, datetime], **parameters: float
+) -> datetime | None:
+    fault = parse_entry({**_ENTRY, "parameters": {**_ENTRY["parameters"], **parameters}})
+    conn = cast("psycopg.Connection[DictRow]", _FrontierConn(newest_bucket, satellite))
+    return yield_frontier(conn, fault=fault, site=_SITE)
+
+
+class TestTheNewestDayBothSidesKnow:
+    def test_the_satellites_lag_holds_the_frontier_back(self) -> None:
+        # The counters closed day 9; the satellite has day 8 of both planes.
+        frontier = _frontier(_day(10) + 12 * _HOUR, {"West": _day(8), "Ost": _day(8)})
+        assert frontier == _day(8)
+
+    def test_the_plane_that_lags_further_decides(self) -> None:
+        frontier = _frontier(_day(10) + 12 * _HOUR, {"West": _day(8), "Ost": _day(7)})
+        assert frontier == _day(7)
+
+    def test_a_plane_without_a_complete_day_leaves_no_frontier(self) -> None:
+        assert _frontier(_day(10) + 12 * _HOUR, {"West": _day(8)}) is None
+
+    def test_the_counters_decide_where_they_are_the_older_side(self) -> None:
+        frontier = _frontier(_day(5) + 12 * _HOUR, {"West": _day(8), "Ost": _day(8)})
+        assert frontier == _day(4)
+
+    def test_the_declared_local_hour_still_holds_yesterday_back(self) -> None:
+        # 03:00 UTC is 05:00 in Berlin: before six, yesterday is not judged
+        # yet, however complete the satellite has it.
+        satellite = {"West": _day(9), "Ost": _day(9)}
+        early = _frontier(_day(10) + 3 * _HOUR, satellite, judge_after_local_hour=6)
+        later = _frontier(_day(10) + 5 * _HOUR, satellite, judge_after_local_hour=6)
+        assert (early, later) == (_day(8), _day(9))
+
+
+def _satellite_day(
+    day: datetime, w_m2: dict[int, float], *, missing: int | None = None
+) -> list[tuple[datetime, float]]:
+    """A day of the satellite series: every hour, zero where not given."""
+    return [
+        (day + hour * _HOUR, w_m2.get(hour, 0.0)) for hour in range(24) if hour != missing
+    ]
+
+
+_SUN = {9: 300.0, 10: 500.0, 11: 700.0, 12: 800.0, 13: 700.0}
+
+
+class TestSatelliteExpectation:
+    def test_twenty_four_rows_make_a_day(self) -> None:
+        # 3 000 Wh/m² over the day.
+        assert irradiation_days(_satellite_day(_day(0), _SUN)) == pytest.approx({_day(0): 3.0})
+
+    def test_twenty_three_rows_do_not(self) -> None:
+        # A night hour is missing: nothing was lost of the sun, and the day
+        # is still not complete.
+        hours = _satellite_day(_day(0), _SUN, missing=2) + _satellite_day(_day(1), _SUN)
+        assert list(irradiation_days(hours)) == [_day(1)]
+
+    def test_the_months_ratio_and_the_planes_kwp_are_applied(self) -> None:
+        july = datetime(2026, 7, 1, tzinfo=UTC)
+        irradiation = {_day(0): 3.0, july: 3.0}
+        expected = satellite_expected_kwh(
+            irradiation, kwp=6.435, performance_ratio={6: 0.71, 7: 0.70}
         )
-        publish = publish_for_plant(PLANT, 2, state)
+        assert expected == pytest.approx({_day(0): 3.0 * 6.435 * 0.71, july: 3.0 * 6.435 * 0.70})
+
+    def test_the_ratios_are_read_off_the_faults_references(self) -> None:
+        ratios = performance_ratios(_FAULT)
+        assert set(ratios) == {"West", "Ost"}
+        assert sorted(ratios["West"]) == list(range(1, 13))
+        assert (ratios["West"][6], ratios["West"][8], ratios["Ost"][6]) == (0.71, 0.68, 0.72)
+
+
+def _plan(
+    judged: list[Judged], open_rows: list[OpenEpisodeRow], *, frontier: int
+) -> Plan[PlantPublish]:
+    measured = Measured(
+        states={j.state.subject: j.state for j in judged},
+        observations=tuple(o for j in judged for o in j.observations),
+        dataless=frozenset(j.state.subject for j in judged if j.dataless),
+        record={},
+    )
+    episodes = fold_yield("pv_underperformance", measured, (), (), _day(frontier))
+    return plan_yield(
+        episodes=episodes,
+        open_rows=open_rows,
+        measured=measured,
+        frontier=_day(frontier),
+        fault=_FAULT,
+    )
+
+
+class TestThePlantsPublish:
+    def test_the_payload_names_the_worse_plane_and_the_rule(self) -> None:
+        west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=9)
+        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=9)
+        plan = _plan([west, east], [], frontier=9)
+        (publish,) = plan.publishes
         assert publish.subject == PLANT
         # One plant, one declared address: no entity token on the bus.
         assert publish.entity is None
+        assert publish.severity == 2
         assert payload_yield(publish) == {
-            "expectation": "forecast_solar",
-            "day": _day(0),
-            "actual_kwh": 12.0,
-            "expected_kwh": 40.0,
-            "shortfall_pct": pytest.approx(70.0),
-            "min_shortfall_pct": _MIN_SHORTFALL,
-            "short_since": _day(0),
+            "plane": "West",
+            "day": _day(9),
+            "actual_kwh": 15.0,
+            "expected_kwh": 30.0,
+            "shortfall_pct": pytest.approx(50.0),
+            "mean_shortfall_pct": pytest.approx(50.0),
+            "short_since": _day(6),
+            "min_shortfall_pct": 15.0,
+            "window_days": 5,
+            "expectation": "satellite_radiation",
+            "planes": [
+                {
+                    "plane": "West",
+                    "severity_level": 2,
+                    "day": _day(9),
+                    "actual_kwh": 15.0,
+                    "expected_kwh": 30.0,
+                    "shortfall_pct": pytest.approx(50.0),
+                    "mean_shortfall_pct": pytest.approx(50.0),
+                    "short_since": _day(6),
+                }
+            ],
         }
 
-    def test_a_publish_without_a_measured_state_is_a_wiring_error(self) -> None:
-        # The plant is the whole scope and is always measured, so this can
-        # only mean the kind was wired to the wrong measurement.
-        with pytest.raises(ValueError, match="without a measured state"):
-            publish_for_plant(PLANT, 0, None)
+    def test_both_planes_short_are_listed_worst_first(self) -> None:
+        west = _judge("West", dict.fromkeys(range(10), 24.0), _EXPECTED_30, frontier=9)
+        east = _judge("Ost", dict.fromkeys(range(10), 15.0), _EXPECTED_30, frontier=9)
+        plan = _plan([west, east], [], frontier=9)
+        (publish,) = plan.publishes
+        body = payload_yield(publish)
+        assert body["plane"] == "Ost"
+        assert [p["plane"] for p in body["planes"]] == ["Ost", "West"]
 
+    def test_a_recovered_plane_clears_the_address_and_names_none(self) -> None:
+        west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=17)
+        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
+        plan = _plan([west, east], [OpenEpisodeRow(1, "west", 2)], frontier=17)
+        (publish,) = plan.publishes
+        assert publish.severity == 0
+        body = payload_yield(publish)
+        assert (body["plane"], body["planes"]) == (None, [])
+        assert body["expectation"] == "satellite_radiation"
 
-def test_three_short_days_become_one_episode_with_few_events() -> None:
-    # The acceptance case end to end, in the cadence the fault folds in: a
-    # dead string over three days is one incident, not three.
-    days = _days({0: (12.0, 40.0), 1: (11.0, 40.0), 2: (13.0, 40.0)})
-    observations = yield_observations(days, _MIN_SHORTFALL)
-    [episode] = fold_observations(
-        "pv_underperformance", observations, [], YIELD_POLICY, _day(2)
-    )
-    assert episode.subject == PLANT
-    assert episode.started_at == _day(0)
-    assert episode.last_seen_at == _day(2)
-    assert episode.ended_at is None
-    assert len(episode.events) <= 3
+    def test_a_dataless_plane_holds_its_row_and_the_address(self) -> None:
+        # Nothing judged for three weeks and the observations long out of
+        # the window: no computed episode, the stored row stays as it is.
+        west = _judge("West", {}, {}, frontier=27)
+        east = _judge("Ost", {}, {}, frontier=27)
+        plan = _plan([west, east], [OpenEpisodeRow(1, "west", 2)], frontier=27)
+        assert plan.publishes == ()
+        assert plan.stale_opens == ("west",)
+        assert plan.orphan_closes == ()
 
-
-def test_one_good_day_between_two_bad_ones_stays_one_episode() -> None:
-    # Weather flickers; a fault does not become two incidents because of it.
-    days = _days({0: (12.0, 40.0), 1: (39.0, 40.0), 2: (13.0, 40.0)})
-    observations = yield_observations(days, _MIN_SHORTFALL)
-    [episode] = fold_observations(
-        "pv_underperformance", observations, [], YIELD_POLICY, _day(2)
-    )
-    assert episode.started_at == _day(0)
-    assert episode.last_seen_at == _day(2)
-
-
-def test_a_recovered_plant_ends_its_episode_after_the_quiet_days() -> None:
-    days = _days({0: (12.0, 40.0), 1: (39.0, 40.0), 2: (40.0, 40.0), 3: (39.0, 40.0)})
-    observations = yield_observations(days, _MIN_SHORTFALL)
-    [episode] = fold_observations(
-        "pv_underperformance", observations, [], YIELD_POLICY, _day(3)
-    )
-    assert episode.ended_at == _day(2)
+    def test_the_row_the_plant_wide_rule_left_is_closed(self) -> None:
+        # The old rule's one subject is none of this rule's: its open row
+        # is closed on the first run, and the address follows the planes.
+        west = _judge("West", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
+        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
+        plan = _plan([west, east], [OpenEpisodeRow(7, PLANT, 1)], frontier=16)
+        assert plan.orphan_closes == ((7, _day(16)),)
+        (publish,) = plan.publishes
+        assert publish.severity == 0

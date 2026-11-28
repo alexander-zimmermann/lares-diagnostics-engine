@@ -554,17 +554,26 @@ def test_publish_volume_clear_forces_level_zero() -> None:
 
 
 def _plant_publish(severity: int) -> deviation.PlantPublish:
-    """Short against the forecast while firing, back on target on the clear."""
+    """The west short against the satellite while firing, no plane on the clear."""
+    west = deviation.PlaneReport(
+        plane="West",
+        severity=severity,
+        day=_T0,
+        actual_kwh=12.0,
+        expected_kwh=40.0,
+        shortfall_pct=70.0,
+        mean_shortfall_pct=55.0,
+        short_since=_T0,
+    )
     return deviation.PlantPublish(
         severity=severity,
-        state=deviation.YieldState(
-            expectation=DeviationExpectation.FORECAST_SOLAR,
-            min_shortfall_pct=35.0,
-            day=_T0,
-            actual_kwh=12.0 if severity else 39.0,
-            expected_kwh=40.0,
-            shortfall_pct=70.0 if severity else 2.5,
-            short_since=_T0 if severity else None,
+        planes=(west,) if severity else (),
+        expectation=DeviationExpectation.SATELLITE_RADIATION,
+        rule=deviation.YieldRule(
+            min_shortfall_pct=15.0,
+            window_days=5,
+            min_window_fraction=0.8,
+            min_expected_kwh=7.5,
         ),
     )
 
@@ -585,12 +594,19 @@ def test_publish_plant_carries_the_day_against_its_expectation() -> None:
     payload = call.args[2]
     assert payload["severity_level"] == 2
     assert payload["firing"] is True
-    assert payload["expectation"] == "forecast_solar"
+    assert payload["expectation"] == "satellite_radiation"
+    assert payload["plane"] == "West"
     assert payload["day"] == _T0
     assert payload["actual_kwh"] == 12.0
     assert payload["expected_kwh"] == 40.0
     assert payload["shortfall_pct"] == 70.0
+    assert payload["mean_shortfall_pct"] == 55.0
     assert payload["short_since"] == _T0
+    assert (payload["min_shortfall_pct"], payload["window_days"]) == (15.0, 5)
+    # The top level is the worse plane; every short plane is listed too,
+    # with the tier it carries itself.
+    (plane,) = payload["planes"]
+    assert (plane["plane"], plane["severity_level"]) == ("West", payload["severity_level"])
 
 
 def test_publish_plant_clear_forces_level_zero() -> None:
@@ -607,6 +623,7 @@ def test_publish_plant_clear_forces_level_zero() -> None:
     assert call.args[2]["severity_level"] == 0
     assert call.args[2]["severity"] is None
     assert call.args[2]["firing"] is False
+    assert (call.args[2]["plane"], call.args[2]["planes"]) == (None, [])
 
 
 def _deviation_fault(expectation: DeviationExpectation | None) -> Fault:
@@ -615,7 +632,16 @@ def _deviation_fault(expectation: DeviationExpectation | None) -> Fault:
         sentence="ein Wert liegt unter seiner Erwartung",
         unit="× der erlaubten Abweichung",
         kind=MeasurementKind.DEVIATION,
-        parameters={},
+        parameters=(
+            {
+                "window_days": 5,
+                "min_window_fraction": 0.8,
+                "min_shortfall_pct": 15,
+                "min_expected_kwh": 7.5,
+            }
+            if expectation
+            else {}
+        ),
         target=Target(ga="15/4/11") if expectation else Target(per_room=True),
         expectation=expectation,
     )
@@ -641,6 +667,21 @@ def test_a_named_expectation_picks_the_daily_yield_shape() -> None:
     assert kind.frontier.func is deviation.yield_frontier
     assert kind.frontier.keywords == {"fault": fault, "site": _SITE}
     assert kind.policy.bucket == deviation.DAY
+    # Its subjects roll up onto the plant's one address, and an episode
+    # ends on a measured recovery only.
+    assert kind.fold is deviation.fold_yield
+    assert isinstance(kind.plan, partial)
+    assert kind.plan.func is deviation.plan_yield
+    assert kind.plan.keywords == {"fault": fault}
+
+
+def test_the_expectation_says_how_far_back_the_shape_can_be_read() -> None:
+    # The stored forecast lives 90 days, the satellite series three years.
+    forecast = kind_for(_deviation_fault(DeviationExpectation.FORECAST_SOLAR), _SITE)
+    satellite = kind_for(_deviation_fault(DeviationExpectation.SATELLITE_RADIATION), _SITE)
+    assert forecast is not None and satellite is not None
+    assert forecast.history == timedelta(days=90)
+    assert satellite.history == timedelta(days=3 * 365)
 
 
 def test_a_deviation_without_an_expectation_stays_the_room_shape() -> None:

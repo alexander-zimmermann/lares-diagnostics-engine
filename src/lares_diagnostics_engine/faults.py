@@ -23,6 +23,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from .declared import SCHEMAS, describe_field, load_declared, validate_declared
+from .slug import entity_slug
 
 if TYPE_CHECKING:
     import jsonschema
@@ -77,8 +78,24 @@ class DeviationExpectation(StrEnum):
     and a function here rather than a rewrite.
     """
 
-    # The weather-adjusted forecast.solar curve, integrated per day.
+    # The weather-adjusted forecast.solar curve, integrated per day: one
+    # curve for the whole plant.
     FORECAST_SOLAR = "forecast_solar"
+    # The satellite-derived irradiance on each plane, times the plane's
+    # peak power and its declared performance ratio for the month.
+    SATELLITE_RADIATION = "satellite_radiation"
+
+
+# The gate each expectation owns: the parameter below which a day expected
+# too little to be judged. Its unit is the expectation's, so its name is too
+# — as the drift signals own the names of the numbers they walk by.
+_EXPECTATION_GATE = {
+    DeviationExpectation.FORECAST_SOLAR: "min_expected_kwh",
+    DeviationExpectation.SATELLITE_RADIATION: "min_expected_kwh",
+}
+
+# A performance ratio is declared per calendar month, under these names.
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
 
 # What each signal calls its declared healthy level. The unit is in the
@@ -215,6 +232,20 @@ class AmbientReference:
 
 
 @dataclass(frozen=True, slots=True)
+class ReferenceValue:
+    """One declared number of a fault's `references` block, whatever the
+    fault's kind: the key it is declared under (a device fragment, a plane),
+    the innermost field that names it (`healthy_ma`, `at_c`, `jan`), and
+    the value. Every fault's references are carried this way beside the
+    shape its own kind reads them in.
+    """
+
+    subject: str
+    name: str
+    value: float
+
+
+@dataclass(frozen=True, slots=True)
 class Roles:
     """The deviation kind's shared channel roles, each a catalog-name LIKE
     pattern matched inside every room's channels: the reference the value
@@ -287,7 +318,8 @@ class Fault:
     Basalte, the scope names the address whose writes come back. A volume
     fault carries no scope: it measures the episode stream, not channels,
     and neither does a deviation fault that names an `expectation` — it
-    measures a yield against that model — nor a consistency fault, whose
+    measures a yield against that model, and carries `references` where
+    the model needs a declared number per plane — nor a consistency fault, whose
     roles are its catalog query. `explain` is whether an episode
     event of this fault goes on the bus for an agent to explain.
     """
@@ -303,6 +335,7 @@ class Fault:
     dormant: Dormant | None = None
     devices: tuple[DeviceLimit, ...] = ()
     references: tuple[DeviceReference, ...] = ()
+    reference_values: tuple[ReferenceValue, ...] = ()
     roles: Roles | ExchangerRoles | SummaryRoles | None = None
     rooms: tuple[RoomRule, ...] = ()
     expectation: DeviationExpectation | None = None
@@ -388,10 +421,13 @@ def parse_entry(entry: Mapping[str, Any]) -> Fault:
 
 
 def check_against_site(faults: Iterable[Fault], site: Site) -> None:
-    """Every room a fault names is a room of the site. The fault says how
-    cold a room may fall, the site which channel reads it; a room the site
-    does not declare would be measured on nothing. Every problem is
-    reported at once, by fault and room.
+    """Every room a fault names is a room of the site, and a fault judged
+    against the satellite expectation declares a performance ratio for
+    exactly the site's planes. The fault says how cold a room may fall and
+    what a healthy plane delivers, the site which channel reads the room
+    and which planes there are; a room the site does not declare would be
+    measured on nothing, and a plane without its ratio could not be
+    expected anything of. Every problem is reported at once, by fault.
     """
     problems = [
         f"fault {fault.name!r}: rooms: {rule.match!r} is not a room of the site"
@@ -399,6 +435,29 @@ def check_against_site(faults: Iterable[Fault], site: Site) -> None:
         for rule in fault.rooms
         if rule.match not in site.rooms
     ]
+    planes = {plane.key for plane in site.planes}
+    for fault in faults:
+        if fault.expectation is not DeviationExpectation.SATELLITE_RADIATION:
+            continue
+        declared = {reference.subject for reference in fault.reference_values}
+        problems.extend(
+            f"fault {fault.name!r}: references: {key!r} is not a plane of the site"
+            for key in sorted(declared - planes)
+        )
+        problems.extend(
+            f"fault {fault.name!r}: references: the site's plane {key!r} has no "
+            f"performance ratio"
+            for key in sorted(planes - declared)
+        )
+        subjects: dict[str, str] = {}
+        for key in sorted(planes):
+            subject = entity_slug(key)
+            if subject in subjects:
+                problems.append(
+                    f"fault {fault.name!r}: the site's planes {subjects[subject]!r} and "
+                    f"{key!r} share the subject {subject!r}"
+                )
+            subjects.setdefault(subject, key)
     if problems:
         raise ValueError("the fault list does not fit the site: " + "; ".join(problems))
 
@@ -515,16 +574,22 @@ def _check_devices(raw: dict[str, Any]) -> str | None:
 
 
 def _check_references(raw: dict[str, Any]) -> str | None:
-    """Healthy references belong to the drift kind alone; anywhere else they
-    would be dead configuration nothing reads. The recovery signal declares
-    exactly one — its subject is the one exchanger, not a fleet of devices.
-    Checked in the loader because the schema's false-subschema error loses
-    the field name.
+    """References belong to the drift kind — a healthy level per device —
+    and to a deviation fault judged against the satellite expectation — a
+    performance ratio per plane; anywhere else they would be dead
+    configuration nothing reads. The recovery signal declares exactly one —
+    its subject is the one exchanger, not a fleet of devices. Checked in
+    the loader because the schema's false-subschema error loses the field
+    name.
     """
-    if raw["kind"] != MeasurementKind.DRIFT and "references" in raw:
+    per_plane = (
+        raw["kind"] == MeasurementKind.DEVIATION
+        and raw.get("expectation") == DeviationExpectation.SATELLITE_RADIATION
+    )
+    if raw["kind"] != MeasurementKind.DRIFT and not per_plane and "references" in raw:
         return (
-            f"fault {raw['name']!r}: references: "
-            f"only a drift fault declares healthy references"
+            f"fault {raw['name']!r}: references: only a drift fault and a deviation "
+            f"fault judged against {DeviationExpectation.SATELLITE_RADIATION} declare them"
         )
     if (
         raw["kind"] == MeasurementKind.DRIFT
@@ -587,6 +652,24 @@ def _check_expectation(raw: dict[str, Any]) -> str | None:
                 f"fault {raw['name']!r}: {forbidden}: a deviation fault that names an "
                 f"expectation measures against that model, not against channels"
             )
+    # The gate is the expectation's own: required under its name, and any
+    # other expectation's gate is a line nothing reads.
+    expectation = DeviationExpectation(raw["expectation"])
+    gate = _EXPECTATION_GATE[expectation]
+    parameters = raw.get("parameters", {})
+    foreign = sorted(
+        name for name in parameters if name.startswith("min_expected_") and name != gate
+    )
+    if foreign:
+        return (
+            f"fault {raw['name']!r}: parameters: {', '.join(foreign)} is not the gate "
+            f"of {expectation} — that is {gate}"
+        )
+    if gate not in parameters:
+        return (
+            f"fault {raw['name']!r}: parameters: {gate} is required — the gate of "
+            f"{expectation}, below which a day is not judged"
+        )
     return None
 
 
@@ -661,6 +744,26 @@ def _parse_references(
     )
 
 
+def _reference_values(raw: dict[str, Any]) -> tuple[ReferenceValue, ...]:
+    """Every number of the `references` block as (subject, name, value): the
+    key an entry is declared under, and each numeric field beneath it by its
+    innermost name — whatever the kind, so one reader serves them all.
+    """
+
+    def numbers(node: Mapping[str, Any]) -> Iterator[tuple[str, float]]:
+        for name, value in node.items():
+            if isinstance(value, Mapping):
+                yield from numbers(value)
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                yield name, float(value)
+
+    return tuple(
+        ReferenceValue(subject=subject, name=name, value=value)
+        for subject, reference in raw.get("references", {}).items()
+        for name, value in numbers(reference)
+    )
+
+
 def _parse_ambient(ambient: dict[str, Any] | None) -> AmbientReference | None:
     if ambient is None:
         return None
@@ -729,6 +832,7 @@ def _parse_fault(raw: dict[str, Any]) -> Fault:
             for match, limit in raw.get("devices", {}).items()
         ),
         references=_parse_references(raw, signal),
+        reference_values=_reference_values(raw),
         roles=_parse_roles(roles, kind, signal),
         rooms=tuple(
             RoomRule(match=match, min_gap_k=rule["min_gap_k"])

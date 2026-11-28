@@ -64,7 +64,8 @@ log = get_logger(__name__)
 
 # Measurement window: pause estimation, observation reconstruction and the
 # score history all live inside it. Matches the 30 days the episode fold-in
-# started the comparison basis with.
+# started the comparison basis with. The fault schema caps a daily-yield
+# rule's `window_days` at it: a longer window could never fill in a live run.
 LOOKBACK = timedelta(days=30)
 
 # How far back the aggregates most kinds read can be trusted: the raw tables
@@ -203,14 +204,21 @@ def declared_fingerprint(fault: Fault) -> str:
 class FoldHook[S](Protocol):
     """A kind's own fold: the measurement to episodes, where the default
     observation pipeline does not fit (external folds severity writes,
-    seeded by the stored open severities)."""
+    seeded by the stored open severities; the daily yield holds an episode
+    open across days nobody could judge). It is handed what the default
+    pipeline reads — the fault's score history and the frontier — beside
+    the open rows. Positional, so a kind that reads only some of them is
+    free to say so in the parameters' names.
+    """
 
     def __call__(
         self,
-        *,
         fault_name: str,
         measured: Measured[S],
         open_rows: Sequence[OpenEpisodeRow],
+        history_scores: Sequence[float],
+        frontier: datetime,
+        /,
     ) -> tuple[Episode, ...]: ...
 
 
@@ -355,14 +363,15 @@ def fold_measured[S, P: SubjectPublish](
     frontier: datetime,
 ) -> tuple[Episode, ...]:
     """A measurement folded into episodes the way the kind declares: its own
-    fold where it has one (external folds severity writes), the pure
-    observation pipeline otherwise, in the kind's own cadence.
+    fold where it has one (external folds severity writes, the daily yield
+    holds across unjudged days), the pure observation pipeline otherwise,
+    in the kind's own cadence.
 
     `frontier` is what decides which episodes are still open — never wall
     time racing ahead of a stalled materialization.
     """
     if kind.fold is not None:
-        return kind.fold(fault_name=fault_name, measured=measured, open_rows=open_rows)
+        return kind.fold(fault_name, measured, open_rows, history_scores, frontier)
     return fold_observations(
         fault_name, measured.observations, history_scores, kind.policy, frontier
     )
