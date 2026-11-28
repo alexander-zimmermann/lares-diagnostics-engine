@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from .faults import MeasurementKind, parse_entry
+from .faults import MeasurementKind, check_against_site, parse_entry
 from .kinds import kind_for
 from .reconcile import Window
 from .runner import Kind, check_delivery, fold_measured
@@ -110,7 +110,8 @@ def backtest_fault(
     `entry` is one entry of the fault file, in that schema — a candidate, or
     a copy of a declared fault with a threshold moved. `weeks` is how far
     back to measure, in whole weeks off the aggregate's frontier. `site` is
-    needed only by the one shape that measures the plant's daily yield.
+    needed only by the deviation kind, whose rooms and plant are the site's,
+    and a candidate's rooms are held against it as a loaded file's are.
 
     Everything that cannot be measured is an error naming what to fix, never
     an empty result: a candidate the schema rejects, an `external` fault
@@ -119,6 +120,8 @@ def backtest_fault(
     read, and an aggregate that holds no data at all.
     """
     fault = parse_entry(entry)
+    if site is not None:
+        check_against_site((fault,), site)
     if fault.kind is MeasurementKind.EXTERNAL:
         raise ValueError(
             f"fault {fault.name}: Basalte detects and delivers an external fault — "

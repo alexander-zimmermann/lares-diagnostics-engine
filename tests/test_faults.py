@@ -28,8 +28,10 @@ from lares_diagnostics_engine.faults import (
     RoomRule,
     SummaryRoles,
     Target,
+    check_against_site,
     parse_entry,
 )
+from lares_diagnostics_engine.site import Location, Plane, Room, Site
 
 # A minimal valid file: the tracer fault plus one drift fault, matching the
 # shape the lares fault list uses.
@@ -1096,8 +1098,7 @@ def test_roles_on_a_standby_drift_rejected(tmp_path: Path) -> None:
 def test_rooms_on_a_recovery_drift_rejected(tmp_path: Path) -> None:
     body = _RECOVERY.replace(
         "    scope:\n",
-        "    rooms:\n      EG.Büro:\n        min_gap_k: 1.0\n"
-        '        value: "Sensorik.EG.Büro.Sensor.Temperatur"\n    scope:\n',
+        "    rooms:\n      EG.Büro:\n        min_gap_k: 1.0\n    scope:\n",
     )
     with pytest.raises(ValueError, match=r"'heat_recovery_decay'.*rooms"):
         FaultList.load(_write(tmp_path, body))
@@ -1186,14 +1187,10 @@ faults:
     rooms:
       EG.Büro:
         min_gap_k: 1.0
-        value: "Sensorik.EG.Büro.Sensor.Temperatur"
       EG.Flur:
         min_gap_k: 1.0
-        value: "Sensorik.EG.Flur.BWM.%.Temperatur"
     scope:
       include:
-        - "Sensorik.%.Sensor.Temperatur"
-        - "Sensorik.EG.Flur.BWM.%.Temperatur"
         - "Raumklima.%.FBH.Soll-Temperatur-Status"
         - "Raumklima.%.FBH.Stellwert-Status"
     target:
@@ -1213,10 +1210,8 @@ def test_deviation_fault_loads_roles_and_rooms(tmp_path: Path) -> None:
         gate="%.FBH.Stellwert-Status",
     )
     assert fault.rooms == (
-        RoomRule(
-            match="EG.Büro", min_gap_k=1.0, value="Sensorik.EG.Büro.Sensor.Temperatur"
-        ),
-        RoomRule(match="EG.Flur", min_gap_k=1.0, value="Sensorik.EG.Flur.BWM.%.Temperatur"),
+        RoomRule(match="EG.Büro", min_gap_k=1.0),
+        RoomRule(match="EG.Flur", min_gap_k=1.0),
     )
 
 
@@ -1226,12 +1221,49 @@ def test_per_room_target_loads_its_name_template(tmp_path: Path) -> None:
     assert fault.target == Target(per_room=True, name="Raumklima.{entity}.FBH.Aktiv-Anomalie")
 
 
-def test_room_without_a_value_channel_rejected(tmp_path: Path) -> None:
-    # There is no shared fallback: a room that names no channel cannot be
-    # measured, and the file must say so at load.
-    body = _DEVIATION.replace('        value: "Sensorik.EG.Büro.Sensor.Temperatur"\n', "")
-    with pytest.raises(ValueError, match=r"'fbh_cold'.*Büro"):
+def test_a_room_naming_its_channel_rejected(tmp_path: Path) -> None:
+    # Which channel measures a room is a fact of the house: the site names
+    # it, never the fault.
+    body = _DEVIATION.replace(
+        "      EG.Büro:\n        min_gap_k: 1.0\n",
+        "      EG.Büro:\n        min_gap_k: 1.0\n"
+        '        value: "Sensorik.EG.Büro.Sensor.Temperatur"\n',
+    )
+    with pytest.raises(ValueError, match=r"'fbh_cold'.*rooms\.EG\.Büro.*value"):
         FaultList.load(_write(tmp_path, body))
+
+
+def _site(*rooms: str) -> Site:
+    return Site(
+        location=Location(latitude=50.62598, longitude=6.02435),
+        timezone="Europe/Berlin",
+        planes=(Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),),
+        rooms={
+            key: Room(key=key, temperature=f"Sensorik.{key}.Sensor.Temperatur") for key in rooms
+        },
+    )
+
+
+def test_rooms_the_site_declares_fit(tmp_path: Path) -> None:
+    faults = FaultList.load(_write(tmp_path, _DEVIATION))
+    check_against_site(faults, _site("EG.Büro", "EG.Flur", "KG.Keller"))
+
+
+def test_a_room_the_site_lacks_is_named_with_its_fault(tmp_path: Path) -> None:
+    faults = FaultList.load(_write(tmp_path, _DEVIATION))
+    with pytest.raises(ValueError) as excinfo:
+        check_against_site(faults, _site("EG.Büro"))
+    assert str(excinfo.value).endswith(
+        "fault 'fbh_cold': rooms: 'EG.Flur' is not a room of the site"
+    )
+
+
+def test_every_room_the_site_lacks_is_reported_at_once(tmp_path: Path) -> None:
+    faults = FaultList.load(_write(tmp_path, _DEVIATION))
+    with pytest.raises(ValueError) as excinfo:
+        check_against_site(faults, _site())
+    assert "'EG.Büro'" in str(excinfo.value)
+    assert "'EG.Flur'" in str(excinfo.value)
 
 
 def test_value_on_the_roles_block_rejected(tmp_path: Path) -> None:
@@ -1297,16 +1329,13 @@ def test_rooms_on_other_kind_rejected(tmp_path: Path) -> None:
 
 
 def test_non_positive_room_gap_rejected(tmp_path: Path) -> None:
-    body = _DEVIATION.replace("min_gap_k: 1.0\n        value:", "min_gap_k: 0\n        value:")
+    body = _DEVIATION.replace("min_gap_k: 1.0", "min_gap_k: 0", 1)
     with pytest.raises(ValueError, match=r"'fbh_cold'.*min_gap_k"):
         FaultList.load(_write(tmp_path, body))
 
 
 def test_room_entry_without_gap_rejected(tmp_path: Path) -> None:
-    body = _DEVIATION.replace(
-        '        min_gap_k: 1.0\n        value: "Sensorik.EG.Büro.Sensor.Temperatur"',
-        '        value: "Sensorik.EG.Büro.Sensor.Temperatur"',
-    )
+    body = _DEVIATION.replace("      EG.Büro:\n        min_gap_k: 1.0\n", "      EG.Büro: {}\n")
     with pytest.raises(ValueError, match=r"'fbh_cold'.*Büro"):
         FaultList.load(_write(tmp_path, body))
 
@@ -1385,7 +1414,6 @@ def test_expectation_fault_rejects_rooms(tmp_path: Path) -> None:
     body = _EXPECTATION + """    rooms:
       EG.Büro:
         min_gap_k: 1.0
-        value: "Sensorik.EG.Büro.Sensor.Temperatur"
 """
     with pytest.raises(ValueError, match=r"'pv_underperformance'.*rooms"):
         FaultList.load(_write(tmp_path, body))

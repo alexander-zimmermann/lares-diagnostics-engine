@@ -99,15 +99,20 @@ same ConfigMap and mounted at `MCP_SITE_FILE`, says what the house is:
 `location`, `timezone`, and `pv.planes` keyed by plane name (`West`,
 `Ost`) with the `inverter_id` each plane feeds, its `tilt` and `azimuth`
 (Open-Meteo convention: 0 south, negative east, positive west) and its
-`kwp`. Every job reads it: `forecast-solar` takes the location and the
-planes (and expects the account's timezone to be the site's),
-`forecast-weather` the location, `energy-balance` the timezone whose
-midnight bounds "today", and the daily-yield shape the plant — which
-inverters count, and the most each counter can rise in an hour — so a
-counter that re-bases or reports a 0 is told from production without a
-fault parameter. Nothing about the house lives in a job's environment.
-The loader ([site.py](src/lares_diagnostics_engine/site.py)) validates the
-file the same way the fault list is validated.
+`kwp`, and `rooms` keyed as the catalog names carry them (`EG.Flur`) with
+the catalog name of the channel each room's `temperature` is read from.
+Every job reads it: `forecast-solar` takes the location and the planes
+(and expects the account's timezone to be the site's), `forecast-weather`
+the location, `energy-balance` the timezone whose midnight bounds
+"today", the daily-yield shape the plant — which inverters count, and the
+most each counter can rise in an hour — so a counter that re-bases or
+reports a 0 is told from production without a fault parameter, and the
+room shape the channel each room is read on, so a fault's `rooms` carry
+only the gap it allows. Nothing about the house lives in a job's
+environment. The loader
+([site.py](src/lares_diagnostics_engine/site.py)) validates the file the
+same way the fault list is validated, and every room a fault names must be
+a room of the site wherever both are loaded (`check_against_site`).
 
 ### Measurement kinds
 

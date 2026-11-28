@@ -1,7 +1,9 @@
 """Deviation-measurement tests — the `deviation` kind against invented series.
 
 Both shapes of the kind. For rooms, every test feeds invented hourly values
-for a room's channel triple (value, reference, gate); for the daily yield,
+for a room's channel triple (value, reference, gate) — the value on the
+channel the site names for the room, the other two off the fault's scope;
+for the daily yield,
 invented days of kWh and an invented forecast curve. Each asserts only what
 comes out: the series, which buckets or days count, observations with their
 scores, the current state, the published payload, or a resolution error
@@ -70,18 +72,19 @@ _ROLES = Roles(
     gate="%.FBH.Stellwert-Status",
 )
 _RULES = (
-    RoomRule(match="EG.Büro", min_gap_k=1.0, value="Sensorik.EG.Büro.Sensor.Temperatur"),
-    RoomRule(match="EG.Flur", min_gap_k=1.0, value="Sensorik.EG.Flur.BWM.%.Temperatur"),
+    RoomRule(match="EG.Büro", min_gap_k=1.0),
+    RoomRule(match="EG.Flur", min_gap_k=1.0),
 )
-_ALL_CHANNELS = [
-    _BUERO_SENSOR,
-    _BUERO_SOLL,
-    _BUERO_VALVE,
-    _FLUR_BWM_DIELE,
-    _FLUR_BWM_EINGANG,
-    _FLUR_SOLL,
-    _FLUR_VALVE,
-]
+# What the site names per room: the hall has no sensor of its own and is
+# read off both its motion detectors.
+_TEMPERATURES = {
+    "EG.Büro": "Sensorik.EG.Büro.Sensor.Temperatur",
+    "EG.Flur": "Sensorik.EG.Flur.BWM.%.Temperatur",
+}
+# The fault's scope: the setpoints and valves.
+_ALL_CHANNELS = [_BUERO_SOLL, _BUERO_VALVE, _FLUR_SOLL, _FLUR_VALVE]
+# What the catalog resolves the site's temperature patterns to.
+_SENSORS = [_BUERO_SENSOR, _FLUR_BWM_DIELE, _FLUR_BWM_EINGANG]
 
 _BUERO = Room(
     label="EG.Büro",
@@ -128,12 +131,14 @@ def _bucket(
 
 class TestResolveRooms:
     def test_maps_each_room_to_its_channel_triple(self) -> None:
-        rooms = resolve_rooms(_ALL_CHANNELS, _RULES, _ROLES)
+        rooms = resolve_rooms(_ALL_CHANNELS, _RULES, _ROLES, _TEMPERATURES, _SENSORS)
         assert rooms == [_BUERO, _FLUR]
 
     def test_slug_transliterates_umlauts(self) -> None:
+        wc_sensor = Channel(
+            ga="8/2/70", name="Sensorik.EG.Gäste-WC.Sensor.Temperatur", dpt="9.001"
+        )
         wc_channels = [
-            Channel(ga="8/2/70", name="Sensorik.EG.Gäste-WC.Sensor.Temperatur", dpt="9.001"),
             Channel(
                 ga="6/2/22",
                 name="Raumklima.EG.Gäste-WC.FBH.Soll-Temperatur-Status",
@@ -143,62 +148,72 @@ class TestResolveRooms:
                 ga="6/2/20", name="Raumklima.EG.Gäste-WC.FBH.Stellwert-Status", dpt="5.001"
             ),
         ]
-        rule = RoomRule(
-            match="EG.Gäste-WC", min_gap_k=1.0, value="Sensorik.EG.Gäste-WC.Sensor.Temperatur"
-        )
-        [room] = resolve_rooms(wc_channels, (rule,), _ROLES)
+        rule = RoomRule(match="EG.Gäste-WC", min_gap_k=1.0)
+        temperatures = {"EG.Gäste-WC": wc_sensor.name}
+        [room] = resolve_rooms(wc_channels, (rule,), _ROLES, temperatures, [wc_sensor])
         assert room.slug == "eg-gaeste-wc"
 
     def test_room_without_reference_channel_is_an_error(self) -> None:
-        channels = [_BUERO_SENSOR, _BUERO_VALVE]
         with pytest.raises(ValueError, match=r"EG\.Büro.*reference"):
-            resolve_rooms(channels, _RULES[:1], _ROLES)
+            resolve_rooms([_BUERO_VALVE], _RULES[:1], _ROLES, _TEMPERATURES, _SENSORS)
 
     def test_channel_without_room_is_an_error(self) -> None:
-        with pytest.raises(ValueError, match=r"8/1/11.*no declared room"):
-            resolve_rooms(_ALL_CHANNELS, _RULES[:1], _ROLES)
+        with pytest.raises(ValueError, match=r"6/1/1.*no declared room"):
+            resolve_rooms(_ALL_CHANNELS, _RULES[:1], _ROLES, _TEMPERATURES, _SENSORS)
 
     def test_room_channel_matching_no_role_is_an_error(self) -> None:
         stray = Channel(ga="6/2/49", name="Raumklima.EG.Büro.FBH.Diagnose", dpt="20.102")
         with pytest.raises(ValueError, match=r"6/2/49.*no role"):
-            resolve_rooms([*_ALL_CHANNELS, stray], _RULES, _ROLES)
+            resolve_rooms([*_ALL_CHANNELS, stray], _RULES, _ROLES, _TEMPERATURES, _SENSORS)
+
+    def test_a_sensor_left_in_the_scope_matches_no_role(self) -> None:
+        # Which sensor reads a room is the site's to say: a scope that still
+        # names one fails rather than reading the room twice.
+        scope = [*_ALL_CHANNELS, _BUERO_SENSOR]
+        with pytest.raises(ValueError, match=r"8/2/61.*no role"):
+            resolve_rooms(scope, _RULES, _ROLES, _TEMPERATURES, _SENSORS)
+
+    def test_a_temperature_the_catalog_lacks_is_an_error(self) -> None:
+        with pytest.raises(
+            ValueError, match=r"EG\.Büro.*temperature 'Sensorik\.EG\.Büro.*no channel"
+        ):
+            resolve_rooms(_ALL_CHANNELS, _RULES, _ROLES, _TEMPERATURES, _SENSORS[1:])
 
     def test_ambiguous_reference_is_an_error(self) -> None:
         twin = Channel(
             ga="6/2/43", name="Raumklima.EG.Büro.Zweit.FBH.Soll-Temperatur-Status", dpt="9.001"
         )
         with pytest.raises(ValueError, match=r"EG\.Büro.*reference.*2 channels"):
-            resolve_rooms([*_ALL_CHANNELS, twin], _RULES, _ROLES)
+            resolve_rooms([*_ALL_CHANNELS, twin], _RULES, _ROLES, _TEMPERATURES, _SENSORS)
 
     def test_missing_gate_role_leaves_gate_unset(self) -> None:
         roles = Roles(reference="%.FBH.Soll-Temperatur-Status")
-        rooms = resolve_rooms([_BUERO_SENSOR, _BUERO_SOLL], _RULES[:1], roles)
+        rooms = resolve_rooms([_BUERO_SOLL], _RULES[:1], roles, _TEMPERATURES, _SENSORS)
         assert rooms[0].gate_ga is None
 
     def test_channel_claimed_by_two_rooms_is_an_error(self) -> None:
         # "EG.Flur" and a leftover "Flur" rule both contain the hall's
         # channels — a merge artifact that must fail, not double-measure.
-        stray = RoomRule(match="Flur", min_gap_k=2.0, value="Sensorik.EG.Flur.BWM.%.Temperatur")
-        with pytest.raises(ValueError, match=r"8/1/11.*'EG\.Flur'.*'Flur'"):
-            resolve_rooms(_ALL_CHANNELS, (*_RULES, stray), _ROLES)
+        stray = RoomRule(match="Flur", min_gap_k=2.0)
+        temperatures = {**_TEMPERATURES, "Flur": "Sensorik.EG.Flur.BWM.%.Temperatur"}
+        with pytest.raises(ValueError, match=r"6/1/1.*'EG\.Flur'.*'Flur'"):
+            resolve_rooms(_ALL_CHANNELS, (*_RULES, stray), _ROLES, temperatures, _SENSORS)
 
     def test_colliding_slugs_are_an_error(self) -> None:
         # The slug is episode subject and NATS entity: two labels that
         # transliterate to one slug would silently merge two rooms.
-        rules = (
-            _RULES[0],
-            RoomRule(
-                match="EG.Buero", min_gap_k=1.0, value="Sensorik.EG.Büro.Sensor.Temperatur"
-            ),
-        )
+        rules = (_RULES[0], RoomRule(match="EG.Buero", min_gap_k=1.0))
+        temperatures = {**_TEMPERATURES, "EG.Buero": _BUERO_SENSOR.name}
         with pytest.raises(ValueError, match=r"'EG\.Büro'.*'EG\.Buero'.*eg-buero"):
-            resolve_rooms([_BUERO_SENSOR, _BUERO_SOLL, _BUERO_VALVE], rules, _ROLES)
+            resolve_rooms([_BUERO_SOLL, _BUERO_VALVE], rules, _ROLES, temperatures, _SENSORS)
 
     def test_all_problems_reported_at_once(self) -> None:
         with pytest.raises(ValueError) as excinfo:
-            resolve_rooms([_BUERO_SENSOR, _BUERO_VALVE, _FLUR_BWM_DIELE], _RULES[:1], _ROLES)
+            resolve_rooms(
+                [_BUERO_VALVE, _FLUR_VALVE], _RULES[:1], _ROLES, _TEMPERATURES, _SENSORS
+            )
         assert "EG.Büro" in str(excinfo.value)
-        assert "8/1/11" in str(excinfo.value)
+        assert "6/1/1" in str(excinfo.value)
 
 
 class TestRoomSeries:

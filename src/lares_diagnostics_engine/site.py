@@ -2,25 +2,30 @@
 
 The fault list says what counts as wrong; the site file says what is
 there: where the house stands, which timezone its days are counted in,
-and the PV planes with the inverter each of them feeds and the peak power
-it carries. It lives in lares beside the fault list and is mounted into
-the jobs the same way; this loader validates it against the bundled JSON
-Schema and freezes it into dataclasses, so a bad edit fails at load with
-an error naming the field, never at runtime in the cluster.
+the PV planes with the inverter each of them feeds and the peak power it
+carries, and the channel each room's temperature is read from. It lives
+in lares beside the fault list and is mounted into the jobs the same way;
+this loader validates it against the bundled JSON Schema and freezes it
+into dataclasses, so a bad edit fails at load with an error naming the
+field, never at runtime in the cluster.
 
 A plane is keyed by its name as the anomaly addresses carry it (`West`,
-`Ost`), so the key travels into payloads and writer rules unchanged.
+`Ost`), so the key travels into payloads and writer rules unchanged. A
+room is keyed the way its catalog names carry it (`EG.Flur`), the key a
+fault's rooms name it by.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .declared import SCHEMAS, load_declared
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
 _SCHEMA_PATH = SCHEMAS / "site.schema.json"
@@ -47,10 +52,22 @@ class Plane:
 
 
 @dataclass(frozen=True, slots=True)
+class Room:
+    """One room: the channel its temperature is read from, as a catalog-name
+    LIKE pattern. Which sensor measures a room is a fact of the house — the
+    rooms without a sensor of their own are read off a motion-detector head
+    — so a fault that judges a room's temperature names only the room."""
+
+    key: str
+    temperature: str
+
+
+@dataclass(frozen=True, slots=True)
 class Site:
     location: Location
     timezone: str
     planes: tuple[Plane, ...]
+    rooms: Mapping[str, Room] = field(default_factory=lambda: MappingProxyType({}))
 
     @classmethod
     def load(cls, path: Path) -> Site:
@@ -89,4 +106,10 @@ class Site:
             ),
             timezone=timezone,
             planes=planes,
+            rooms=MappingProxyType(
+                {
+                    key: Room(key=key, temperature=raw["temperature"])
+                    for key, raw in data.get("rooms", {}).items()
+                }
+            ),
         )

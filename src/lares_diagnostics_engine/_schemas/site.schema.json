@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/alexander-zimmermann/lares-diagnostics-engine/schemas/site.schema.json",
   "title": "Site",
-  "description": "Declares what the house is: where it stands, which timezone its days are counted in, and the PV planes with the inverter each of them feeds. The fault list says what counts as wrong; this file only says what is there.",
+  "description": "Declares what the house is: where it stands, which timezone its days are counted in, the PV planes with the inverter each of them feeds, and the channel that measures each room. The fault list says what counts as wrong; this file only says what is there.",
   "type": "object",
   "properties": {
     "location": {
@@ -28,6 +28,12 @@
       },
       "required": ["planes"],
       "additionalProperties": false
+    },
+    "rooms": {
+      "$comment": "Keyed by the room as its catalog names carry it (EG.Flur): the key a fault's rooms name, and the entity its per-room address renders from.",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/room" }
     }
   },
   "required": ["location", "timezone", "pv"],
@@ -45,6 +51,17 @@
         "kwp":         { "type": "number", "exclusiveMinimum": 0 }
       },
       "required": ["inverter_id", "tilt", "azimuth", "kwp"],
+      "additionalProperties": false
+    },
+    "room": {
+      "type": "object",
+      "properties": {
+        "temperature": {
+          "$comment": "The catalog name of the channel the room's temperature is read from, as a LIKE pattern.",
+          "type": "string", "minLength": 1
+        }
+      },
+      "required": ["temperature"],
       "additionalProperties": false
     }
   }

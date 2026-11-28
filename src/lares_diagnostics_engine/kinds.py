@@ -14,13 +14,15 @@ agreement.
 Channel silence and constancy measure per channel but report per main group
 — each on its own address there — so their declarations carry their own
 plan. Consistency measures per summary and reports house-wide, on one
-address, through the same group rule. A deviation fault that names an
-expectation runs in days rather than hours: the plant's whole-day yield
-against the kWh its named model expected of it. The volume watchdog runs
-over the engine's own episode stream. External faults run the loop the
-other way round: Basalte detects, writes the severity itself and delivers
-itself; the engine reads those writes back off the bus archive, records
-episodes marked externally delivered, and publishes nothing.
+address, through the same group rule. Both deviation shapes measure what
+the site declares: a room on the channel the site names for it, and —
+where the fault names an expectation — the plant's whole-day yield
+against the kWh its named model expected of it, in days rather than
+hours. The volume watchdog runs over the engine's own episode stream.
+External faults run the loop the other way round: Basalte detects, writes
+the severity itself and delivers itself; the engine reads those writes
+back off the bus archive, records episodes marked externally delivered,
+and publishes nothing.
 """
 
 from __future__ import annotations
@@ -56,14 +58,6 @@ _KINDS: Mapping[MeasurementKind, Kind[Any, Any]] = {
         measure=duration.measure,
         publish_for=duration.publish_for,
         payload=duration.payload,
-    ),
-    MeasurementKind.DEVIATION: Kind(
-        event="room_deviation_run",
-        delivery="per_room",
-        frontier=silence.frontier,
-        measure=deviation.measure,
-        publish_for=deviation.publish_for,
-        payload=deviation.payload,
     ),
     MeasurementKind.SILENCE: Kind(
         event="channel_silence_run",
@@ -138,6 +132,21 @@ _KINDS: Mapping[MeasurementKind, Kind[Any, Any]] = {
         externally_delivered=True,
     ),
 }
+
+
+def _room_deviation(site: Site) -> Kind[Any, Any]:
+    """The deviation kind's room shape: each room against its setpoint, on
+    the temperature channel the site names for it — built around the
+    loaded site, like the daily yield, rather than declared once.
+    """
+    return Kind(
+        event="room_deviation_run",
+        delivery="per_room",
+        frontier=silence.frontier,
+        measure=partial(deviation.measure, site=site),
+        publish_for=deviation.publish_for,
+        payload=deviation.payload,
+    )
 
 
 def _daily_yield(fault: Fault, site: Site) -> Kind[Any, Any]:
@@ -216,18 +225,25 @@ def kind_for(fault: Fault, site: Site | None) -> Kind[Any, Any] | None:
     fault names an expectation: with one it measures the declared site's
     daily yield against that model, without one a room against its setpoint.
 
-    Only that one shape needs the site, which is why it may be None here: a
-    candidate about a room or a channel is back-tested without one.
+    Only the deviation kind needs the site, which is why it may be None
+    here: a candidate about a channel or a device is back-tested without one.
     """
     if fault.kind is MeasurementKind.DRIFT:
         if fault.signal is None:
             raise ValueError(f"fault {fault.name}: a drift fault declares which series it walks")
         return _DRIFT_SIGNALS[fault.signal]
-    if fault.kind is MeasurementKind.DEVIATION and fault.expectation is not None:
+    if fault.kind is MeasurementKind.DEVIATION:
+        if fault.expectation is not None:
+            if site is None:
+                raise ValueError(
+                    f"fault {fault.name}: measured against {fault.expectation} it is the "
+                    f"plant's daily yield — that shape needs the site the plant stands on"
+                )
+            return _daily_yield(fault, site)
         if site is None:
             raise ValueError(
-                f"fault {fault.name}: measured against {fault.expectation} it is the plant's "
-                f"daily yield — that shape needs the site the plant stands on"
+                f"fault {fault.name}: a room is measured on the temperature channel the "
+                f"site names for it — that shape needs the site"
             )
-        return _daily_yield(fault, site)
+        return _room_deviation(site)
     return _KINDS.get(fault.kind)

@@ -8,12 +8,14 @@ never at runtime in the cluster.
 
 The channel scope is a catalog query carried verbatim: the loader never
 resolves it, so the file stays loadable without a catalog at hand. Dormant
-faults load fully but are excluded from `schedulable()`.
+faults load fully but are excluded from `schedulable()`. A fault names what
+it needs of the house and never repeats it: `check_against_site` holds
+those names against the site file wherever both are loaded.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -24,6 +26,8 @@ from .declared import SCHEMAS, describe_field, load_declared, validate_declared
 
 if TYPE_CHECKING:
     import jsonschema
+
+    from .site import Site
 
 _SCHEMA_PATH = SCHEMAS / "faults.schema.json"
 
@@ -217,7 +221,8 @@ class Roles:
     deviates from, and an optional gate that must stand for the fault to
     count at all. Both follow a uniform naming rule across rooms, which is
     what makes a pattern the honest way to write them; the measured value
-    does not, so it is declared per room.
+    does not, and which channel measures a room is a fact of the house, so
+    the site declares it per room.
     """
 
     reference: str
@@ -252,17 +257,15 @@ class SummaryRoles:
 
 @dataclass(frozen=True, slots=True)
 class RoomRule:
-    """One room's declared rule: a unique fragment of its catalog names, the
-    channel it is measured on, and the gap under the reference it may not
-    exceed — written here after someone looked at the data once. The value
-    channel is named per room rather than matched by a shared pattern: rooms
-    disagree about which channel is theirs, and naming it makes the file
-    readable without resolving anything.
+    """One room's declared rule: the room, as the site keys it and as a
+    unique fragment of its catalog names, and the gap under the reference it
+    may not exceed — written here after someone looked at the data once.
+    Which channel the room is measured on is not the fault's to say: the
+    site declares it.
     """
 
     match: str
     min_gap_k: float
-    value: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,6 +385,22 @@ def parse_entry(entry: Mapping[str, Any]) -> Fault:
         {"faults": [dict(entry)]}, _SCHEMA_PATH, _describe, source="candidate"
     )
     return _checked_fault(data["faults"][0], source="candidate")
+
+
+def check_against_site(faults: Iterable[Fault], site: Site) -> None:
+    """Every room a fault names is a room of the site. The fault says how
+    cold a room may fall, the site which channel reads it; a room the site
+    does not declare would be measured on nothing. Every problem is
+    reported at once, by fault and room.
+    """
+    problems = [
+        f"fault {fault.name!r}: rooms: {rule.match!r} is not a room of the site"
+        for fault in faults
+        for rule in fault.rooms
+        if rule.match not in site.rooms
+    ]
+    if problems:
+        raise ValueError("the fault list does not fit the site: " + "; ".join(problems))
 
 
 def _checked_fault(raw: dict[str, Any], *, source: str) -> Fault:
@@ -712,7 +731,7 @@ def _parse_fault(raw: dict[str, Any]) -> Fault:
         references=_parse_references(raw, signal),
         roles=_parse_roles(roles, kind, signal),
         rooms=tuple(
-            RoomRule(match=match, min_gap_k=rule["min_gap_k"], value=rule["value"])
+            RoomRule(match=match, min_gap_k=rule["min_gap_k"])
             for match, rule in raw.get("rooms", {}).items()
         ),
         expectation=(
