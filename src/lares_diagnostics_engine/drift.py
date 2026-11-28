@@ -75,9 +75,10 @@ from .runs import split_runs
 from .silence import BUCKET, hourly_averages, like_match, pair_by_match, resolve_scope
 from .silence import frontier as channel_frontier
 from .slug import entity_slug
+from .windows import trailing_windows
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Sequence
 
     import psycopg
     from psycopg.rows import DictRow
@@ -248,25 +249,6 @@ def min_window_samples(window: timedelta, fraction: float) -> int:
     grid turns it into a count.
     """
     return ceil(fraction * (window / BUCKET))
-
-
-def trailing_windows(
-    times: Sequence[datetime], *, window: timedelta, min_samples: int
-) -> Iterator[tuple[datetime, slice]]:
-    """Each bucket's trailing `window` as a slice into the series, including
-    the bucket itself — the shape both signals read their level off.
-
-    A window carrying fewer than `min_samples` buckets yields nothing at
-    all: the device may simply have run through the day, and a reading taken
-    off three hours is not one. That also swallows the first hours of any
-    series, which have no day behind them yet.
-    """
-    start = 0
-    for end, time in enumerate(times):
-        while times[start] <= time - window:
-            start += 1
-        if end - start + 1 >= min_samples:
-            yield time, slice(start, end + 1)
 
 
 def standby_floors(

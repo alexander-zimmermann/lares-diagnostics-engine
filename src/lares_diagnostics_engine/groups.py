@@ -1,25 +1,31 @@
-"""Delivery per KNX main group: the shape a channel-scoped fault reports in.
+"""The roll-up: one address carrying the worst severity of a declared group.
 
-Two kinds measure per channel and report per main group — silence and
-constancy. Per-channel addresses are impossible (roughly 500 channels carry
-data), so the address plan gives every main group a Diagnose address per
-fault instead: the address says which fault and roughly where, the payload
-names the channels exactly.
+Some faults are measured per member and reported per group — a channel
+inside its KNX main group (silence, constancy), a summary inside the house
+(consistency), a roof plane inside the plant. Episodes stay per member;
+only the address rolls up, and the payload names the members exactly.
 
-Beyond the shared reconciliation both need one rule, and it lives here
-once: **a group publishes when its severity moved or its set of open
-channels changed**. Without the second half, a channel going wrong at a
-tier another channel already holds would ride a stale payload — the group
-would still say "one channel", naming the wrong one.
+A grouping is declared by three things, and `group_plan` takes them:
 
-The consistency kind needs the same rule on one house-wide address, with
-every summary of the house in one group. So a plan names how its subjects
-group and how one group's publish is built, and per main group is the
-first of those groupings.
+* `group_of` — member → group: the main group of a channel address, the
+  one house for every summary, the one plant for every plane;
+* `publish_for` — the group's publish, which says the subject and the
+  entity token it is delivered on;
+* `report_for` — the kind's member report: how long silent, how long
+  stuck, how far short.
 
-What differs between the kinds is only what a channel report says — how
-long silent, how long stuck, at which value — so each hands in the factory
-that builds one of its own.
+Beyond the shared reconciliation the rules live here once:
+
+* the group's severity is the maximum over its open episodes;
+* **a group publishes when that maximum moved or its set of open members
+  changed**. Without the second half, a member going wrong at a tier
+  another member already holds would ride a stale payload — the group
+  would still say "one member", naming the wrong one;
+* members are listed worst-first: severity, then the kind's own magnitude;
+* a member whose episode closes drops the group to the next member's
+  severity, and the last one closing clears it with a 0;
+* a stored severity is never lowered, and a dataless member holds its
+  contribution — both inherited from the reconciliation.
 """
 
 from __future__ import annotations
@@ -45,15 +51,12 @@ def main_group(ga: str) -> int:
     return int(ga.split("/", 1)[0])
 
 
-class GroupChannel(Protocol):
-    """What a group publish needs of one channel's report: which address it
-    speaks for, the severity it carries, and how bad it is in the kind's own
-    unit — the last of these orders the group's list, and is None where this
-    run could not measure it.
+class GroupMember(Protocol):
+    """What a group publish needs of one member's report: the severity it
+    carries, and how bad it is in the kind's own unit — the last of these
+    orders the group's list, and is None where this run could not measure
+    it.
     """
-
-    @property
-    def ga(self) -> str: ...
 
     @property
     def severity(self) -> int: ...
@@ -63,7 +66,7 @@ class GroupChannel(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class GroupPublish[R: GroupChannel]:
+class GroupPublish[R: GroupMember]:
     """One main group's severity, with the reports of the channels that
     earned it — worst first."""
 
@@ -81,9 +84,9 @@ class GroupPublish[R: GroupChannel]:
 
 
 class ReportFor[S, R](Protocol):
-    """A kind's channel-report factory. The state is None where the subject
+    """A kind's member-report factory. The state is None where the subject
     was not measured this run, the episode where it is held open for want of
-    data — a report then names the address and the tier it still carries,
+    data — a report then names the member and the tier it still carries,
     and nothing it cannot know. Positional, so a kind that reads only one of
     the two is free to say so in the parameter's name.
     """
@@ -100,7 +103,7 @@ class GroupPublishFor[G, R, P](Protocol):
     def __call__(self, group: G, severity: int, reports: tuple[R, ...], /) -> P: ...
 
 
-def group_plan[S, R: GroupChannel, G: (int, str), P](
+def group_plan[S, R: GroupMember, G: (int, str), P](
     *,
     episodes: Sequence[Episode],
     open_rows: Sequence[OpenEpisodeRow],
@@ -139,11 +142,11 @@ def group_plan[S, R: GroupChannel, G: (int, str), P](
         if after.get(group) == before.get(group):
             continue
         severity, _ = after.get(group, (0, frozenset()))
-        channels = sorted(
-            (r for subject, r in reports.items() if group_of(subject) == group),
-            key=lambda r: (-r.severity, -(r.magnitude or 0.0), r.ga),
+        members = sorted(
+            ((subject, r) for subject, r in reports.items() if group_of(subject) == group),
+            key=lambda member: (-member[1].severity, -(member[1].magnitude or 0.0), member[0]),
         )
-        publishes.append(publish_for(group, severity, tuple(channels)))
+        publishes.append(publish_for(group, severity, tuple(r for _, r in members)))
 
     return plan_from(result, publishes)
 
