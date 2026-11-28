@@ -330,15 +330,15 @@
       "additionalProperties": false
     },
     "rooms": {
+      "$comment": "Keyed by a room of the site: which channel measures the room is the site's to say, the gap it may not exceed is the fault's.",
       "type": "object",
       "minProperties": 1,
       "additionalProperties": {
         "type": "object",
         "properties": {
-          "min_gap_k": { "type": "number", "exclusiveMinimum": 0 },
-          "value":     { "type": "string", "minLength": 1 }
+          "min_gap_k": { "type": "number", "exclusiveMinimum": 0 }
         },
-        "required": ["min_gap_k", "value"],
+        "required": ["min_gap_k"],
         "additionalProperties": false
       }
     },

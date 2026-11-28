@@ -27,10 +27,12 @@ fault with one line.
 ## Site
 
 What the house is, declared in `site.yaml` beside the fault list: where
-it stands, its timezone, and its PV **planes** — each keyed by name
+it stands, its timezone, its PV **planes** — each keyed by name
 (`West`, `Ost`) with the inverter it feeds, its orientation and its peak
-power in kWp. The fault list says what counts as wrong; the site says
-what is there, so a fact about the plant is never a fault parameter
+power in kWp — and its **rooms**, each keyed as its catalog names carry
+it (`EG.Flur`) with the channel its temperature is read from. The fault
+list says what counts as wrong; the site says what is there, so a fact
+about the plant is never a fault parameter
 ([lares ADR 0009](https://github.com/alexander-zimmermann/lares/blob/main/docs/adr/0009-site-yaml-says-what-the-house-is.md)). The
 daily-yield shape reads the plant off it: an inverter's lifetime counter
 at each hourly **close** is walked step by step, a **rise** of at most
@@ -38,8 +40,11 @@ the plane's kWp times the hours the step spans is credited to the day,
 and a **drop** (the counter re-based) or a rise past that **bound** (a
 bogus reading) is declined — the run record counts the declined steps
 per inverter as `ignored_steps`. The forecast jobs read the location,
-the planes' orientation and the timezone off it as well; nothing about
-the house lives in a job's environment.
+the planes' orientation and the timezone off it as well, and a room's
+deviation the channel the room is read on: the fault names the room and
+the gap it allows, never the sensor. Every room a fault names is held
+against the site wherever both are loaded. Nothing about the house lives
+in a job's environment.
 
 _Avoid_: plant config, environment.
 

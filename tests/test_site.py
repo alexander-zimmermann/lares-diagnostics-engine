@@ -11,7 +11,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-from lares_diagnostics_engine.site import _SCHEMA_PATH, Location, Plane, Site
+from lares_diagnostics_engine.site import _SCHEMA_PATH, Location, Plane, Room, Site
 
 # The shape the lares site file uses: the two roof planes with the inverter
 # each of them feeds, in the Open-Meteo azimuth convention.
@@ -49,6 +49,36 @@ def test_loads_valid_file(tmp_path: Path) -> None:
         Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),
         Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.175),
     )
+
+
+# Two rooms the way the lares site file declares them: one read off its own
+# sensor, one off a motion detector's.
+_ROOMS = """
+rooms:
+  EG.Büro:
+    temperature: "Sensorik.EG.Büro.Sensor.Temperatur"
+  EG.Flur:
+    temperature: "Sensorik.EG.Flur.BWM.Eingang.Temperatur"
+"""
+
+
+def test_loads_the_rooms_with_the_channel_each_is_read_on(tmp_path: Path) -> None:
+    site = Site.load(_write(tmp_path, _VALID + _ROOMS))
+    assert dict(site.rooms) == {
+        "EG.Büro": Room(key="EG.Büro", temperature="Sensorik.EG.Büro.Sensor.Temperatur"),
+        "EG.Flur": Room(key="EG.Flur", temperature="Sensorik.EG.Flur.BWM.Eingang.Temperatur"),
+    }
+
+
+def test_a_site_without_rooms_has_none(tmp_path: Path) -> None:
+    assert dict(Site.load(_write(tmp_path, _VALID)).rooms) == {}
+
+
+def test_a_room_without_its_temperature_names_the_room(tmp_path: Path) -> None:
+    body = _ROOMS.replace('    temperature: "Sensorik.EG.Büro.Sensor.Temperatur"\n', "")
+    body = body.replace("  EG.Büro:\n", "  EG.Büro: {}\n")
+    with pytest.raises(ValueError, match=r"rooms\.EG\.Büro.*temperature"):
+        Site.load(_write(tmp_path, _VALID + body))
 
 
 def test_two_planes_on_one_inverter_rejected(tmp_path: Path) -> None:

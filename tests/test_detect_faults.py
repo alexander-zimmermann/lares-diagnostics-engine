@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from unittest.mock import patch
 
+import pytest
+
 from lares_diagnostics_engine import (
     constancy,
     deviation,
@@ -642,10 +644,19 @@ def test_a_named_expectation_picks_the_daily_yield_shape() -> None:
 
 
 def test_a_deviation_without_an_expectation_stays_the_room_shape() -> None:
+    # Rooms against their setpoints, each read on the channel the site
+    # names for it.
     kind = kind_for(_deviation_fault(None), _SITE)
     assert kind is not None
-    assert kind.measure is deviation.measure
+    assert isinstance(kind.measure, partial)
+    assert kind.measure.func is deviation.measure
+    assert kind.measure.keywords == {"site": _SITE}
     assert kind.policy.bucket == timedelta(hours=1)
+
+
+def test_the_room_shape_without_a_site_says_so() -> None:
+    with pytest.raises(ValueError, match="site"):
+        kind_for(_deviation_fault(None), None)
 
 
 def test_the_silence_kind_stamps_with_its_own_fingerprint() -> None:

@@ -5,8 +5,8 @@ swappable by declaration, and what a fault declares it as decides which of
 the kind's two shapes it runs in:
 
 * **rooms against a channel** — the fault names a channel pattern for the
-  reference and the optional gate, and each room names the channel it is
-  measured on;
+  reference and the optional gate, and the site names the channel each room
+  is measured on;
 * **a daily yield against a named model** — the fault names an
   `expectation` instead, and the plant's day is compared against the kWh
   that model says it should have made.
@@ -20,9 +20,10 @@ differs.
 A room at least its declared gap under the setpoint while the valve is open
 past the gate threshold, for at least the declared hours. The reference and
 the optional gate follow a uniform naming rule across rooms, which is what
-makes a pattern the honest way to write them, while each room names the
-channel it is measured on. The two marry into triples — strictly both
-ways, like the duration kind's device limits.
+makes a pattern the honest way to write them; they are the fault's scope,
+married to its rooms strictly both ways, like the duration kind's device
+limits. Which channel a room is measured on is a fact of the house: the
+site file declares it, and the catalog resolves it beside the scope.
 
 Values come from the hourly aggregate as a dense series: KNX channels are
 state, not samples — a setpoint that sent once holds until changed — so
@@ -31,10 +32,10 @@ buckets, deliberately without a staleness bound (a role dying mid-window
 freezes the room's picture; the silence fault owns the dead channel). A
 room measures only from the bucket where every role has appeared inside
 the window; a room where one never does is `dataless`, must not
-self-clear, and is warned about. Several value channels per room (the
-sensor-less halls measure via their BWM heads) are averaged; a value
-channel constant at zero for a day or more is a dead register, not a cold
-room, and drops out before measurement.
+self-clear, and is warned about. A room whose temperature pattern matches
+several channels is read as their average; a value channel constant at
+zero for a day or more is a dead register, not a cold room, and drops out
+before measurement.
 
 Consecutive cold buckets form a run — a warm hour restarts the clock — and
 every bucket from `min_hours` onward becomes an observation whose score is
@@ -83,7 +84,7 @@ from zoneinfo import ZoneInfo
 
 from . import forecast_solar
 from .episodes import Entity, EpisodePolicy, Observation
-from .faults import DeviationExpectation, Roles
+from .faults import DeviationExpectation, Roles, Scope
 from .logging_setup import get_logger
 from .reconcile import Measured, Window
 from .runs import split_runs
@@ -153,12 +154,19 @@ class RoomState:
 
 
 def resolve_rooms(
-    channels: Sequence[Channel], rules: Sequence[RoomRule], roles: Roles
+    channels: Sequence[Channel],
+    rules: Sequence[RoomRule],
+    roles: Roles,
+    temperatures: Mapping[str, str],
+    temperature_channels: Sequence[Channel],
 ) -> list[Room]:
-    """Marry the declared rooms to the scoped channels, strictly both ways:
-    every room resolves one reference (and gate, where declared) and at
-    least one value channel; every scoped channel belongs to exactly one
-    room and role. Every problem is reported at once.
+    """Marry the declared rooms to their channels: the scoped ones strictly
+    both ways — every room resolves one reference (and gate, where
+    declared), every scoped channel belongs to exactly one room and role —
+    and the value the site names for each room (`temperatures`, room to
+    catalog-name pattern) to at least one of the `temperature_channels`
+    the catalog resolved those patterns to. Every problem is reported at
+    once.
     """
     problems: list[str] = []
     rooms: list[Room] = []
@@ -173,7 +181,7 @@ def resolve_rooms(
             continue
         slugs[slug] = rule.match
         mine = [c for c in channels if f".{rule.match}." in c.name]
-        by_role: dict[str, list[Channel]] = {"value": [], "reference": [], "gate": []}
+        by_role: dict[str, list[Channel]] = {"reference": [], "gate": []}
         for channel in mine:
             if channel.ga in claimed:
                 problems.append(
@@ -184,11 +192,7 @@ def resolve_rooms(
             claimed[channel.ga] = rule.match
             hits = [
                 role
-                for role, pattern in (
-                    ("value", rule.value),
-                    ("reference", roles.reference),
-                    ("gate", roles.gate),
-                )
+                for role, pattern in (("reference", roles.reference), ("gate", roles.gate))
                 if pattern is not None and like_match(pattern, channel.name)
             ]
             if len(hits) != 1:
@@ -212,8 +216,12 @@ def resolve_rooms(
                     f"{len(by_role[role])} channels: {gas}"
                 )
                 broken = True
-        if not by_role["value"]:
-            problems.append(f"room {rule.match!r}: role value matches no channel")
+        temperature = temperatures[rule.match]
+        values = [c for c in temperature_channels if like_match(temperature, c.name)]
+        if not values:
+            problems.append(
+                f"room {rule.match!r}: temperature {temperature!r} matches no channel"
+            )
             broken = True
         if broken:
             continue
@@ -222,7 +230,7 @@ def resolve_rooms(
             Room(
                 label=rule.match,
                 slug=slug,
-                value_gas=tuple(sorted(c.ga for c in by_role["value"])),
+                value_gas=tuple(sorted(c.ga for c in values)),
                 reference_ga=by_role["reference"][0].ga,
                 gate_ga=by_role["gate"][0].ga if roles.gate is not None else None,
                 min_gap=rule.min_gap_k,
@@ -413,20 +421,29 @@ def measure(
     fault: Fault,
     window: Window,
     _open_rows: Sequence[OpenEpisodeRow],
+    *,
+    site: Site,
 ) -> Measured[RoomState]:
     """The kind's whole measurement: the declared rooms married to the
-    scope, then the dense series, the cold buckets and the observations per
-    room.
+    scope and to the temperature channel the site names for each, then the
+    dense series, the cold buckets and the observations per room.
     """
     if not isinstance(fault.roles, Roles):
         raise ValueError(f"fault {fault.name}: the deviation kind needs declared roles")
     min_hours = float(fault.parameters["min_hours"])
     gate_min = fault.parameters.get("gate_min_pct")
 
-    channels = resolve_scope(conn, fault.channel_scope())
+    # The loader already held every room against the site.
+    temperatures = {rule.match: site.rooms[rule.match].temperature for rule in fault.rooms}
     # A room without its channels or a channel without its room fails the
     # run loudly — never a silently unmeasured room.
-    rooms = resolve_rooms(channels, fault.rooms, fault.roles)
+    rooms = resolve_rooms(
+        resolve_scope(conn, fault.channel_scope()),
+        fault.rooms,
+        fault.roles,
+        temperatures,
+        resolve_scope(conn, Scope(include=tuple(sorted(set(temperatures.values()))))),
+    )
     series = hourly_averages(conn, [ga for room in rooms for ga in room.gas], window.start)
 
     dead = dead_value_gas(rooms, series)

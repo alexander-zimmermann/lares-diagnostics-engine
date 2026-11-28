@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from lares_diagnostics_engine import backtest_fault
-from lares_diagnostics_engine.site import Location, Plane, Site
+from lares_diagnostics_engine.silence import like_match
+from lares_diagnostics_engine.site import Location, Plane, Room, Site
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -63,7 +64,7 @@ class _Conn:
         self._rows = {_flat(fragment): value for fragment, value in rows.items()}
         self.statements: list[str] = []
 
-    def execute(self, sql: str, _params: Mapping[str, Any] | None = None) -> _Result:
+    def execute(self, sql: str, params: Mapping[str, Any] | None = None) -> _Result:
         statement = _flat(sql)
         self.statements.append(statement)
         head = statement.split(None, 1)[0].upper()
@@ -74,7 +75,24 @@ class _Conn:
             raise AssertionError(
                 f"{len(matches)} fixtures match this statement: {statement}"
             )
+        if _CATALOG in statement:
+            return _Result(_catalog_query(matches[0], params or {}))
         return _Result(matches[0])
+
+
+def _catalog_query(
+    rows: Sequence[Mapping[str, Any]], params: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """The catalog rows the query's own criteria select, as the database
+    would: a measurement may ask the catalog more than once, each time for
+    other channels."""
+    return [
+        row
+        for row in rows
+        if ("dpt" not in params or row["dpt"] in params["dpt"])
+        and ("include" not in params or any(like_match(p, row["name"]) for p in params["include"]))
+        and not any(like_match(p, row["name"]) for p in params.get("exclude", ()))
+    ]
 
 
 def _flat(sql: str) -> str:
@@ -499,12 +517,19 @@ _DEVIATION_ENTRY = {
         "include": [
             "Raumklima.%.FBH.Stellwert-Status",
             "Raumklima.%.FBH.Soll-Temperatur-Status",
-            "Sensorik.OG.Flur.BWM.Treppe.Temperatur",
         ]
     },
-    "rooms": {"OG.Flur": {"min_gap_k": 1.0, "value": _ROOM_TEMP["name"]}},
+    "rooms": {"OG.Flur": {"min_gap_k": 1.0}},
     "target": {"per_room": True, "name": "Raumklima.{entity}.FBH.Aktiv-Anomalie"},
 }
+
+# The hall has no sensor of its own: the site reads it off a motion detector.
+_ROOM_SITE = Site(
+    location=Location(latitude=50.62598, longitude=6.02435),
+    timezone="Europe/Berlin",
+    planes=(Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),),
+    rooms={"OG.Flur": Room(key="OG.Flur", temperature=_ROOM_TEMP["name"])},
+)
 
 
 def test_a_deviation_candidate_returns_the_episode_it_would_have_produced() -> None:
@@ -525,7 +550,7 @@ def test_a_deviation_candidate_returns_the_episode_it_would_have_produced() -> N
         }
     )
 
-    result = backtest_fault(conn, _DEVIATION_ENTRY, weeks=1)
+    result = backtest_fault(conn, _DEVIATION_ENTRY, weeks=1, site=_ROOM_SITE)
 
     (episode,) = result.episodes
     # The room's slug is the subject the writer rules pin the address to.
@@ -535,6 +560,18 @@ def test_a_deviation_candidate_returns_the_episode_it_would_have_produced() -> N
     assert episode.observations == 5
     assert episode.peak_score == pytest.approx(2.5)
     assert result.measured["rooms"] == 1
+
+
+def test_a_room_candidate_without_a_site_says_so() -> None:
+    # Which channel reads a room is the site's to say.
+    with pytest.raises(ValueError, match="site"):
+        backtest_fault(_Conn({}), _DEVIATION_ENTRY, weeks=1)
+
+
+def test_a_candidate_naming_a_room_the_site_lacks_is_refused() -> None:
+    entry = {**_DEVIATION_ENTRY, "rooms": {"OG.Diele": {"min_gap_k": 1.0}}}
+    with pytest.raises(ValueError, match=r"'OG\.Diele' is not a room of the site"):
+        backtest_fault(_Conn({}), entry, weeks=1, site=_ROOM_SITE)
 
 
 def test_a_daily_yield_candidate_without_a_site_says_so() -> None:

@@ -13,7 +13,8 @@ measured and how its payload is shaped, `kinds.kind_for` says which one a
 fault declares, and the runner module owns the rest — the window, the fold,
 the reconciliation, the log record, the dry run and the publish-then-write
 tail, behind its injected store and publisher ends. This module is the job:
-it loads the fault list and the site, and runs the list fault by fault.
+it loads the fault list and the site, holds the one against the other, and
+runs the list fault by fault.
 
 Time is the aggregate's frontier throughout — episodes also *end* in
 frontier time, so a stalled refresh (or a dead bridge) freezes the picture
@@ -39,7 +40,7 @@ from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 
 from .config import Settings
-from .faults import Fault, FaultList
+from .faults import Fault, FaultList, check_against_site
 from .kinds import kind_for
 from .logging_setup import get_logger
 from .runner import DbStore, NatsPublisher, run_subjects
@@ -56,6 +57,7 @@ def run(settings: Settings, argv: Sequence[str]) -> int:
 
     fault_list = FaultList.load(Path(settings.faults_file))
     site = Site.load(Path(settings.site_file))
+    check_against_site(fault_list, site)
     for fault in fault_list:
         if fault.dormant is not None:
             log.info("fault_dormant", fault=fault.name, active_when=fault.dormant.active_when)
