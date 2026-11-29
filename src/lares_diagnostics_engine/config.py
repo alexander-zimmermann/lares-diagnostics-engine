@@ -72,9 +72,9 @@ class Settings(BaseSettings):
     forecast_weather_model: str = "icon_seamless"
     forecast_weather_forecast_hours: int = 48
 
-    # Open-Meteo satellite archive — keyless, EUMETSAT SARAH-3 per plane.
-    # The start date is where a plane without rows begins: the first day
-    # of the healthy year the performance ratios were calibrated on.
+    # Open-Meteo satellite archive — keyless, EUMETSAT SARAH-3 over the site.
+    # The start date is where an empty table begins: the first day of the
+    # healthy stretch the performance ratios were calibrated on.
     satellite_radiation_base_url: str = "https://satellite-api.open-meteo.com/v1/archive"
     satellite_radiation_start_date: date = date(2025, 9, 1)
 

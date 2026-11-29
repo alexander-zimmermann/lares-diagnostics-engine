@@ -314,28 +314,10 @@
       }
     },
     "performanceRatioReferences": {
-      "$comment": "Keyed by plane, as the site keys it: the share of its satellite-derived expectation a healthy plane delivers, per calendar month.",
+      "$comment": "Keyed by plane, as the site keys it: the share of the light reaching its cells that a healthy plane delivers as energy, below its inverter's limit.",
       "additionalProperties": {
         "properties": {
-          "performance_ratio": {
-            "type": "object",
-            "properties": {
-              "jan": { "type": "number", "exclusiveMinimum": 0 },
-              "feb": { "type": "number", "exclusiveMinimum": 0 },
-              "mar": { "type": "number", "exclusiveMinimum": 0 },
-              "apr": { "type": "number", "exclusiveMinimum": 0 },
-              "may": { "type": "number", "exclusiveMinimum": 0 },
-              "jun": { "type": "number", "exclusiveMinimum": 0 },
-              "jul": { "type": "number", "exclusiveMinimum": 0 },
-              "aug": { "type": "number", "exclusiveMinimum": 0 },
-              "sep": { "type": "number", "exclusiveMinimum": 0 },
-              "oct": { "type": "number", "exclusiveMinimum": 0 },
-              "nov": { "type": "number", "exclusiveMinimum": 0 },
-              "dec": { "type": "number", "exclusiveMinimum": 0 }
-            },
-            "required": ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"],
-            "additionalProperties": false
-          }
+          "performance_ratio": { "type": "number", "exclusiveMinimum": 0 }
         },
         "required": ["performance_ratio"],
         "additionalProperties": false

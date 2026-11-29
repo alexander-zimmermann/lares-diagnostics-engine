@@ -49,8 +49,8 @@ class _Cursor:
     def execute(self, _sql: str, params: tuple[Any, ...] = ()) -> None:
         self._db.read_models.append(params)
 
-    def fetchall(self) -> list[dict[str, Any]]:
-        return [{"plane": plane, "newest": newest} for plane, newest in self._db.newest.items()]
+    def fetchone(self) -> dict[str, Any]:
+        return {"newest": self._db.newest}
 
     def executemany(self, sql: str, rows: list[tuple[Any, ...]]) -> None:
         self._db.statements.append(sql)
@@ -60,8 +60,8 @@ class _Cursor:
 class _Database:
     """What the table holds before the run, and what the run sent to it."""
 
-    def __init__(self, newest: dict[str, datetime] | None = None) -> None:
-        self.newest = newest or {}
+    def __init__(self, newest: datetime | None = None) -> None:
+        self.newest = newest
         self.read_models: list[tuple[Any, ...]] = []
         self.statements: list[str] = []
         self.rows: list[tuple[Any, ...]] = []
@@ -96,13 +96,20 @@ def _use(monkeypatch: pytest.MonkeyPatch, db: _Database) -> None:
     monkeypatch.setattr(satellite_radiation, "_today", lambda: _TODAY)
 
 
-def _hours(*hours: tuple[str, float | None]) -> httpx.Response:
+type _Hour = tuple[str, float | None, float | None, float | None]
+
+
+def _hours(*hours: _Hour) -> httpx.Response:
+    """Hours as the archive answers them: time, then global horizontal,
+    direct normal and diffuse horizontal irradiance."""
     return httpx.Response(
         200,
         json={
             "hourly": {
-                "time": [time for time, _ in hours],
-                "global_tilted_irradiance": [value for _, value in hours],
+                "time": [hour[0] for hour in hours],
+                "shortwave_radiation": [hour[1] for hour in hours],
+                "direct_normal_irradiance": [hour[2] for hour in hours],
+                "diffuse_radiation": [hour[3] for hour in hours],
             }
         },
     )
@@ -112,65 +119,46 @@ def _requests(router: respx.MockRouter) -> list[dict[str, str]]:
     return [dict(call.request.url.params) for call in router.calls]
 
 
-def test_an_empty_table_is_filled_from_the_start_date_one_request_per_plane(
+def test_an_empty_table_is_filled_from_the_start_date_in_one_request(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db = _Database()
     _use(monkeypatch, db)
     with respx.mock(assert_all_called=True) as router:
-        router.get(_BASE).mock(return_value=_hours(("2025-09-01T12:00", 512.5)))
+        router.get(_BASE).mock(return_value=_hours(("2025-09-01T12:00", 512.5, 640.0, 95.5)))
         assert satellite_radiation.run(settings, []) == 0
         requests = _requests(router)
 
-    # Each plane as the site declares it, always against SARAH-3, in UTC.
+    # The sky over the site, not a plane's share of it: no tilt, no azimuth.
+    # Always against SARAH-3, in UTC.
     assert requests == [
         {
             "latitude": "50.626",
             "longitude": "6.024",
-            "hourly": "global_tilted_irradiance",
+            "hourly": "shortwave_radiation,direct_normal_irradiance,diffuse_radiation",
             "models": "eumetsat_sarah3",
-            "tilt": "17",
-            "azimuth": "-51",
             "timezone": "UTC",
             "start_date": "2025-09-01",
             "end_date": "2026-11-28",
-        },
-        {
-            "latitude": "50.626",
-            "longitude": "6.024",
-            "hourly": "global_tilted_irradiance",
-            "models": "eumetsat_sarah3",
-            "tilt": "17",
-            "azimuth": "129",
-            "timezone": "UTC",
-            "start_date": "2025-09-01",
-            "end_date": "2026-11-28",
-        },
+        }
     ]
-    noon = datetime(2025, 9, 1, 12, tzinfo=UTC)
     assert db.rows == [
-        (noon, "Ost", "eumetsat_sarah3", 512.5),
-        (noon, "West", "eumetsat_sarah3", 512.5),
+        (datetime(2025, 9, 1, 12, tzinfo=UTC), "eumetsat_sarah3", 512.5, 640.0, 95.5)
     ]
 
 
-def test_a_plane_with_rows_is_pulled_from_its_newest_hour_minus_three_days(
+def test_a_table_with_rows_is_pulled_from_its_newest_hour_minus_three_days(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Each plane from its own newest hour: West stood still for a month and
-    # refills its own gap, Ost has nothing yet.
-    db = _Database({"West": datetime(2026, 10, 27, 23, tzinfo=UTC)})
+    # A job that stood still for a month refills its own gap.
+    db = _Database(datetime(2026, 10, 27, 23, tzinfo=UTC))
     _use(monkeypatch, db)
     with respx.mock() as router:
         router.get(_BASE).mock(return_value=_hours())
         assert satellite_radiation.run(settings, []) == 0
-        requests = _requests(router)
+        (request,) = _requests(router)
 
-    ranges = {r["azimuth"]: (r["start_date"], r["end_date"]) for r in requests}
-    assert ranges == {
-        "-51": ("2025-09-01", "2026-11-28"),
-        "129": ("2026-10-24", "2026-11-28"),
-    }
+    assert (request["start_date"], request["end_date"]) == ("2026-10-24", "2026-11-28")
     # The newest hour is read for the model the job stores.
     assert db.read_models == [("eumetsat_sarah3",)]
 
@@ -178,68 +166,67 @@ def test_a_plane_with_rows_is_pulled_from_its_newest_hour_minus_three_days(
 def test_the_start_date_is_a_floor_under_a_young_table(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    newest = datetime(2025, 9, 2, 10, tzinfo=UTC)
-    db = _Database({"Ost": newest, "West": newest})
+    db = _Database(datetime(2025, 9, 2, 10, tzinfo=UTC))
     _use(monkeypatch, db)
     with respx.mock() as router:
         router.get(_BASE).mock(return_value=_hours())
         assert satellite_radiation.run(settings, []) == 0
-        requests = _requests(router)
+        (request,) = _requests(router)
 
-    assert {r["start_date"] for r in requests} == {"2025-09-01"}
+    assert request["start_date"] == "2025-09-01"
 
 
-def test_start_and_end_override_the_range_for_every_plane(
+def test_start_and_end_override_the_range(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db = _Database({"West": datetime(2026, 11, 27, 23, tzinfo=UTC)})
+    db = _Database(datetime(2026, 11, 27, 23, tzinfo=UTC))
     _use(monkeypatch, db)
     with respx.mock() as router:
         router.get(_BASE).mock(return_value=_hours())
         rc = satellite_radiation.run(settings, ["--start", "2026-03-01", "--end", "2026-03-07"])
-        requests = _requests(router)
+        (request,) = _requests(router)
 
     assert rc == 0
-    assert [(r["start_date"], r["end_date"]) for r in requests] == [
-        ("2026-03-01", "2026-03-07"),
-        ("2026-03-01", "2026-03-07"),
-    ]
+    assert (request["start_date"], request["end_date"]) == ("2026-03-01", "2026-03-07")
 
 
-def test_a_null_hour_is_not_stored_and_a_nightly_zero_is(
+def test_an_hour_missing_a_component_is_not_stored_and_a_nightly_zero_is(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db = _Database()
     _use(monkeypatch, db)
     with respx.mock() as router:
-        router.get(_BASE, params={"azimuth": "129"}).mock(
+        router.get(_BASE).mock(
             return_value=_hours(
-                ("2026-11-26T03:00", 0.0),
-                ("2026-11-26T12:00", 145.5),
-                ("2026-11-27T01:00", None),
+                ("2026-11-26T03:00", 0.0, 0.0, 0.0),
+                ("2026-11-26T12:00", 145.5, 310.0, 60.5),
+                # The archive has delivered the beam of this hour, not its
+                # global and diffuse light: the hour is not known yet.
+                ("2026-11-27T01:00", None, 0.0, None),
             )
         )
-        router.get(_BASE, params={"azimuth": "-51"}).mock(return_value=_hours())
         assert satellite_radiation.run(settings, []) == 0
 
     assert db.rows == [
-        (datetime(2026, 11, 26, 3, tzinfo=UTC), "West", "eumetsat_sarah3", 0.0),
-        (datetime(2026, 11, 26, 12, tzinfo=UTC), "West", "eumetsat_sarah3", 145.5),
+        (datetime(2026, 11, 26, 3, tzinfo=UTC), "eumetsat_sarah3", 0.0, 0.0, 0.0),
+        (datetime(2026, 11, 26, 12, tzinfo=UTC), "eumetsat_sarah3", 145.5, 310.0, 60.5),
     ]
 
 
-def test_a_repeated_hour_overwrites_itself_on_time_plane_and_model(
+def test_a_repeated_hour_overwrites_itself_on_time_and_model(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db = _Database()
     _use(monkeypatch, db)
     with respx.mock() as router:
-        router.get(_BASE).mock(return_value=_hours(("2026-11-26T12:00", 145.5)))
+        router.get(_BASE).mock(return_value=_hours(("2026-11-26T12:00", 145.5, 310.0, 60.5)))
         assert satellite_radiation.run(settings, []) == 0
 
     (statement,) = set(db.statements)
-    assert "INSERT INTO satellite_radiation (time, plane, model, gti_w_m2)" in statement
-    assert "ON CONFLICT (time, plane, model) DO UPDATE" in statement
+    assert (
+        "INSERT INTO satellite_radiation (time, model, ghi_w_m2, dni_w_m2, dhi_w_m2)" in statement
+    )
+    assert "ON CONFLICT (time, model) DO UPDATE" in statement
 
 
 def test_an_end_before_the_start_is_refused(settings: Settings) -> None:
@@ -247,7 +234,7 @@ def test_an_end_before_the_start_is_refused(settings: Settings) -> None:
         satellite_radiation.run(settings, ["--start", "2026-03-07", "--end", "2026-03-01"])
 
 
-def test_a_run_is_one_trace_with_a_span_per_plane_and_a_failed_plane_spares_the_other(
+def test_a_failed_pull_stores_nothing_and_fails_the_job(
     settings: Settings,
     base_env: pytest.MonkeyPatch,
     spans: InMemorySpanExporter,
@@ -256,20 +243,11 @@ def test_a_run_is_one_trace_with_a_span_per_plane_and_a_failed_plane_spares_the_
     db = _Database()
     _use(base_env, db)
     with respx.mock() as router:
-        router.get(_BASE, params={"azimuth": "-51"}).mock(return_value=httpx.Response(502))
-        router.get(_BASE, params={"azimuth": "129"}).mock(
-            return_value=_hours(("2026-11-26T12:00", 145.5))
-        )
-        # The CronJob exits non-zero for the plane that failed.
+        router.get(_BASE).mock(return_value=httpx.Response(502))
+        # The CronJob exits non-zero, and the run's trace says why.
         assert main(["satellite-radiation"]) == 1
 
     (root,) = [s for s in spans.get_finished_spans() if s.parent is None]
     assert root.name == "satellite-radiation"
-    assert root.context is not None
-    planes = {
-        s.name: s.status.status_code
-        for s in spans.get_finished_spans()
-        if s.parent is not None and s.parent.span_id == root.context.span_id
-    }
-    assert planes == {"plane Ost": StatusCode.ERROR, "plane West": StatusCode.UNSET}
-    assert [row[1] for row in db.rows] == ["West"]
+    assert root.status.status_code is StatusCode.ERROR
+    assert db.rows == []

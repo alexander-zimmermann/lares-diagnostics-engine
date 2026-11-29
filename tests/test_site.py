@@ -11,7 +11,14 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-from lares_diagnostics_engine.site import _SCHEMA_PATH, Location, Plane, Room, Site
+from lares_diagnostics_engine.site import (
+    _SCHEMA_PATH,
+    HorizonSector,
+    Location,
+    Plane,
+    Room,
+    Site,
+)
 
 # The shape the lares site file uses: the two roof planes with the inverter
 # each of them feeds, in the Open-Meteo azimuth convention.
@@ -127,3 +134,37 @@ def test_site_is_frozen(tmp_path: Path) -> None:
 def test_bundled_schema_is_valid() -> None:
     schema = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
     jsonschema.Draft202012Validator.check_schema(schema)
+
+
+# The west plane as the lares site file declares it once its inverter's
+# limit and the obstruction to its west are known.
+_LIMITED = _VALID.replace(
+    "      kwp: 6.435\n",
+    "      kwp: 6.435\n"
+    "      ac_limit_kw: 3.68\n"
+    "      horizon:\n"
+    "        - azimuth_from: 55\n"
+    "          azimuth_to: 120\n"
+    "          elevation: 15\n",
+)
+
+
+def test_a_plane_declares_its_inverters_limit_and_its_horizon(tmp_path: Path) -> None:
+    west, ost = Site.load(_write(tmp_path, _LIMITED)).planes
+    assert west.ac_limit_kw == 3.68
+    assert west.horizon == (HorizonSector(azimuth_from=55.0, azimuth_to=120.0, elevation=15.0),)
+    # Neither is a fact every plane has to state: an unobstructed plane has
+    # no horizon, and only an expectation that caps at the limit needs one.
+    assert ost.ac_limit_kw is None
+    assert ost.horizon == ()
+
+
+def test_a_horizon_sector_that_runs_backwards_is_rejected(tmp_path: Path) -> None:
+    body = _LIMITED.replace("azimuth_to: 120", "azimuth_to: 40")
+    with pytest.raises(ValueError, match=r"West.*horizon.*55.*40"):
+        Site.load(_write(tmp_path, body))
+
+
+def test_an_ac_limit_of_zero_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="ac_limit_kw"):
+        Site.load(_write(tmp_path, _LIMITED.replace("ac_limit_kw: 3.68", "ac_limit_kw: 0")))

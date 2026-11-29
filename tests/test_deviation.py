@@ -43,22 +43,22 @@ from lares_diagnostics_engine.deviation import (
     deviation_observations,
     fold_yield,
     inverter_yields,
-    irradiation_days,
     judge,
     judged_days,
     payload_yield,
     performance_ratios,
     plan_yield,
+    plane_expected_kwh,
     publish_for,
     resolve_rooms,
     room_series,
-    satellite_expected_kwh,
     yield_frontier,
     yield_levels,
 )
 from lares_diagnostics_engine.episode_store import OpenEpisodeRow
 from lares_diagnostics_engine.episodes import Episode, EpisodePolicy, fold_observations
-from lares_diagnostics_engine.faults import MONTHS, Roles, RoomRule, parse_entry
+from lares_diagnostics_engine.faults import Roles, RoomRule, parse_entry
+from lares_diagnostics_engine.plane_irradiance import Sky
 from lares_diagnostics_engine.reconcile import Measured, Plan
 from lares_diagnostics_engine.silence import Channel
 from lares_diagnostics_engine.site import Location, Plane, Site
@@ -719,8 +719,8 @@ _ENTRY = {
         "min_expected_kwh": 7.5,
     },
     "references": {
-        "West": {"performance_ratio": dict.fromkeys(MONTHS, 0.7) | {"jun": 0.71, "aug": 0.68}},
-        "Ost": {"performance_ratio": dict.fromkeys(MONTHS, 0.72)},
+        "West": {"performance_ratio": 0.73},
+        "Ost": {"performance_ratio": 0.74},
     },
     "target": {"ga": "15/4/11"},
 }
@@ -1014,9 +1014,9 @@ class _Rows:
 
 class _FrontierConn:
     """The two reads the frontier makes: the inverter aggregate's newest
-    bucket, and the newest complete satellite day per plane."""
+    bucket, and the newest complete day of the satellite series."""
 
-    def __init__(self, newest_bucket: datetime, satellite: dict[str, datetime]) -> None:
+    def __init__(self, newest_bucket: datetime, satellite: datetime | None) -> None:
         self._newest_bucket = newest_bucket
         self._satellite = satellite
 
@@ -1024,7 +1024,7 @@ class _FrontierConn:
         if "solaredge_inverter_1h" in sql:
             return _Rows([{"newest": self._newest_bucket}])
         assert "satellite_radiation" in sql
-        return _Rows([{"plane": k, "newest": day} for k, day in self._satellite.items()])
+        return _Rows([{"newest": self._satellite}])
 
 
 _SITE = Site(
@@ -1035,7 +1035,7 @@ _SITE = Site(
 
 
 def _frontier(
-    newest_bucket: datetime, satellite: dict[str, datetime], **parameters: float
+    newest_bucket: datetime, satellite: datetime | None, **parameters: float
 ) -> datetime | None:
     fault = parse_entry({**_ENTRY, "parameters": {**_ENTRY["parameters"], **parameters}})
     conn = cast("psycopg.Connection[DictRow]", _FrontierConn(newest_bucket, satellite))
@@ -1044,66 +1044,81 @@ def _frontier(
 
 class TestTheNewestDayBothSidesKnow:
     def test_the_satellites_lag_holds_the_frontier_back(self) -> None:
-        # The counters closed day 9; the satellite has day 8 of both planes.
-        frontier = _frontier(_day(10) + 12 * _HOUR, {"West": _day(8), "Ost": _day(8)})
-        assert frontier == _day(8)
+        # The counters closed day 9; the satellite has day 8.
+        assert _frontier(_day(10) + 12 * _HOUR, _day(8)) == _day(8)
 
-    def test_the_plane_that_lags_further_decides(self) -> None:
-        frontier = _frontier(_day(10) + 12 * _HOUR, {"West": _day(8), "Ost": _day(7)})
-        assert frontier == _day(7)
-
-    def test_a_plane_without_a_complete_day_leaves_no_frontier(self) -> None:
-        assert _frontier(_day(10) + 12 * _HOUR, {"West": _day(8)}) is None
+    def test_a_series_without_a_complete_day_leaves_no_frontier(self) -> None:
+        assert _frontier(_day(10) + 12 * _HOUR, None) is None
 
     def test_the_counters_decide_where_they_are_the_older_side(self) -> None:
-        frontier = _frontier(_day(5) + 12 * _HOUR, {"West": _day(8), "Ost": _day(8)})
-        assert frontier == _day(4)
+        assert _frontier(_day(5) + 12 * _HOUR, _day(8)) == _day(4)
 
     def test_the_declared_local_hour_still_holds_yesterday_back(self) -> None:
         # 03:00 UTC is 05:00 in Berlin: before six, yesterday is not judged
         # yet, however complete the satellite has it.
-        satellite = {"West": _day(9), "Ost": _day(9)}
-        early = _frontier(_day(10) + 3 * _HOUR, satellite, judge_after_local_hour=6)
-        later = _frontier(_day(10) + 5 * _HOUR, satellite, judge_after_local_hour=6)
+        early = _frontier(_day(10) + 3 * _HOUR, _day(9), judge_after_local_hour=6)
+        later = _frontier(_day(10) + 5 * _HOUR, _day(9), judge_after_local_hour=6)
         assert (early, later) == (_day(8), _day(9))
 
 
-def _satellite_day(
-    day: datetime, w_m2: dict[int, float], *, missing: int | None = None
-) -> list[tuple[datetime, float]]:
-    """A day of the satellite series: every hour, zero where not given."""
-    return [
-        (day + hour * _HOUR, w_m2.get(hour, 0.0)) for hour in range(24) if hour != missing
-    ]
+# The house the plane computation's reference values were taken at, and the
+# west plane with the inverter that caps it.
+_HOUSE = Location(latitude=50.6, longitude=6.0)
+_WEST = Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435, ac_limit_kw=3.68)
+_SOLSTICE = datetime(2026, 6, 20, tzinfo=UTC)
+_DARK = Sky(ghi=0.0, dni=0.0, dhi=0.0)
+# The hour to 12:00 UTC under a clear sky: 710.2 W/m² reach the west
+# plane's cells (pvlib, as in the plane computation's own tests).
+_CLEAR_NOON = Sky(ghi=850.0, dni=800.0, dhi=120.0)
 
 
-_SUN = {9: 300.0, 10: 500.0, 11: 700.0, 12: 800.0, 13: 700.0}
+def _sky_day(
+    day: datetime, lit: dict[int, Sky], *, missing: int | None = None
+) -> list[tuple[datetime, Sky]]:
+    """A day of the satellite series: every hour, dark where not given."""
+    return [(day + hour * _HOUR, lit.get(hour, _DARK)) for hour in range(24) if hour != missing]
+
+
+def _west_expected(
+    hours: list[tuple[datetime, Sky]], plane: Plane = _WEST
+) -> dict[datetime, float]:
+    return plane_expected_kwh(hours, plane=plane, location=_HOUSE, performance_ratio=0.73)
 
 
 class TestSatelliteExpectation:
-    def test_twenty_four_rows_make_a_day(self) -> None:
-        # 3 000 Wh/m² over the day.
-        assert irradiation_days(_satellite_day(_day(0), _SUN)) == pytest.approx({_day(0): 3.0})
+    def test_an_hour_is_the_light_on_the_cells_times_peak_power_and_ratio(self) -> None:
+        # 0.7102 kWh/m² × 6.435 kWp × 0.73
+        expected = _west_expected(_sky_day(_SOLSTICE, {12: _CLEAR_NOON}))
+        assert expected == pytest.approx({_SOLSTICE: 3.336}, rel=1e-3)
 
-    def test_twenty_three_rows_do_not(self) -> None:
+    def test_an_hour_is_capped_at_what_the_inverter_delivers(self) -> None:
+        # A sky half again as bright as the clear noon would make some 5 kWh
+        # of the hour; the inverter gives 3.68, and that is the expectation.
+        bright = Sky(ghi=1275.0, dni=1200.0, dhi=180.0)
+        hours = _sky_day(_SOLSTICE, {12: bright})
+        assert _west_expected(hours) == {_SOLSTICE: 3.68}
+        # Under a larger inverter the same hour is expected whole.
+        larger = Plane(
+            key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435, ac_limit_kw=6.0
+        )
+        assert _west_expected(hours, larger)[_SOLSTICE] > 4.9
+
+    def test_a_plane_without_its_inverters_limit_is_not_expected_anything(self) -> None:
+        unlimited = Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435)
+        with pytest.raises(ValueError, match="West.*ac_limit_kw"):
+            _west_expected(_sky_day(_SOLSTICE, {12: _CLEAR_NOON}), unlimited)
+
+    def test_twenty_three_rows_do_not_make_a_day(self) -> None:
         # A night hour is missing: nothing was lost of the sun, and the day
         # is still not complete.
-        hours = _satellite_day(_day(0), _SUN, missing=2) + _satellite_day(_day(1), _SUN)
-        assert list(irradiation_days(hours)) == [_day(1)]
-
-    def test_the_months_ratio_and_the_planes_kwp_are_applied(self) -> None:
-        july = datetime(2026, 7, 1, tzinfo=UTC)
-        irradiation = {_day(0): 3.0, july: 3.0}
-        expected = satellite_expected_kwh(
-            irradiation, kwp=6.435, performance_ratio={6: 0.71, 7: 0.70}
+        tomorrow = _SOLSTICE + 24 * _HOUR
+        hours = _sky_day(_SOLSTICE, {12: _CLEAR_NOON}, missing=2) + _sky_day(
+            tomorrow, {12: _CLEAR_NOON}
         )
-        assert expected == pytest.approx({_day(0): 3.0 * 6.435 * 0.71, july: 3.0 * 6.435 * 0.70})
+        assert list(_west_expected(hours)) == [tomorrow]
 
     def test_the_ratios_are_read_off_the_faults_references(self) -> None:
-        ratios = performance_ratios(_FAULT)
-        assert set(ratios) == {"West", "Ost"}
-        assert sorted(ratios["West"]) == list(range(1, 13))
-        assert (ratios["West"][6], ratios["West"][8], ratios["Ost"][6]) == (0.71, 0.68, 0.72)
+        assert performance_ratios(_FAULT) == {"West": 0.73, "Ost": 0.74}
 
 
 def _plan(
