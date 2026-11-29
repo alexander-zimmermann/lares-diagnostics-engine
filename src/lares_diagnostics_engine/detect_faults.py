@@ -27,7 +27,11 @@ losing it behind an already-updated database.
 State is recomputed from history on every run — the stored artifacts are
 the episodes themselves and, for an external fault, how far it has read
 the bus archive. `--dry-run` computes and logs everything and touches
-neither the database nor NATS.
+neither the episodes nor NATS.
+
+Before any fault measures, the run copies what the site file and the fault
+list declare into `pv_planes` and `fault_references` — on a dry run too,
+since the copies say what is declared, not what was found.
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 
 from .config import Settings
+from .db_write import write_connection
+from .declared_copies import write_declared_copies
 from .faults import Fault, FaultList, check_against_site
 from .kinds import kind_for
 from .logging_setup import get_logger
@@ -62,6 +68,18 @@ def run(settings: Settings, argv: Sequence[str]) -> int:
         if fault.dormant is not None:
             log.info("fault_dormant", fault=fault.name, active_when=fault.dormant.active_when)
     failed: list[str] = []
+    # The copies come first, on a dry run too: a panel joins what the files
+    # declare now, whatever the faults then find. A failure costs the run
+    # its exit code, never the detection.
+    with _tracer.start_as_current_span("declared copies") as span:
+        try:
+            with write_connection(settings) as conn:
+                write_declared_copies(conn, site, fault_list)
+        except Exception as exc:
+            log.exception("declared_copies_failed")
+            span.record_exception(exc)
+            span.set_status(StatusCode.ERROR)
+            failed.append("declared copies")
     for fault in fault_list.schedulable():
         # One fault must not take the others down with it: a catalog change
         # that leaves a device undeclared fails its own fault loudly, while

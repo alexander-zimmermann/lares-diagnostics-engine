@@ -9,6 +9,8 @@ of one is a trace of its own.
 from __future__ import annotations
 
 import importlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,8 @@ from opentelemetry.trace import StatusCode
 
 from lares_diagnostics_engine import detect_faults
 from lares_diagnostics_engine.__main__ import SUBCOMMANDS, main
-from lares_diagnostics_engine.faults import Fault
+from lares_diagnostics_engine.faults import Fault, FaultList
+from lares_diagnostics_engine.site import Site
 
 # Two faults the scheduler runs, one dormant.
 _FAULTS = """
@@ -87,7 +90,14 @@ def job_env(base_env: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPatch:
     site.write_text(_SITE, encoding="utf-8")
     base_env.setenv("MCP_FAULTS_FILE", str(faults))
     base_env.setenv("MCP_SITE_FILE", str(site))
+    base_env.setattr(detect_faults, "write_declared_copies", lambda *_: None)
+    base_env.setattr(detect_faults, "write_connection", _no_database)
     return base_env
+
+
+@contextmanager
+def _no_database(_settings: Any) -> Iterator[None]:
+    yield None
 
 
 def _root(spans: InMemorySpanExporter) -> ReadableSpan:
@@ -137,6 +147,7 @@ def test_a_detect_faults_run_is_one_trace_with_a_span_per_fault(
     root = _root(spans)
     assert root.name == "detect-faults"
     assert [s.name for s in _children(spans, root)] == [
+        "declared copies",
         "fault channel_silence",
         "fault appliance_standby",
     ]
@@ -159,6 +170,54 @@ def test_a_failed_fault_marks_its_span_and_the_run_and_the_rest_still_runs(
     assert root.status.status_code is StatusCode.ERROR
     statuses = {s.name: s.status.status_code for s in _children(spans, root)}
     assert statuses == {
+        "declared copies": StatusCode.UNSET,
         "fault channel_silence": StatusCode.ERROR,
         "fault appliance_standby": StatusCode.UNSET,
     }
+
+
+@pytest.mark.parametrize("argv", [["detect-faults"], ["detect-faults", "--dry-run"]])
+def test_the_declared_copies_are_written_before_any_fault_measures_on_a_dry_run_too(
+    job_env: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    order: list[str] = []
+
+    def write_declared_copies(_conn: Any, site: Site, faults: FaultList) -> None:
+        # Every fault's references are copied, the dormant one's too.
+        order.append(f"copies {[p.key for p in site.planes]} {[f.name for f in faults]}")
+
+    def run_subjects(_store: Any, _publisher: Any, fault: Fault, _kind: Any, **_: Any) -> None:
+        order.append(fault.name)
+
+    job_env.setattr(detect_faults, "write_declared_copies", write_declared_copies)
+    job_env.setattr(detect_faults, "run_subjects", run_subjects)
+
+    assert main(argv) == 0
+
+    assert order == [
+        "copies ['West'] ['channel_silence', 'appliance_standby', 'register_constancy']",
+        "channel_silence",
+        "appliance_standby",
+    ]
+
+
+def test_copies_that_cannot_be_written_fail_the_run_and_the_faults_still_run(
+    job_env: pytest.MonkeyPatch, spans: InMemorySpanExporter
+) -> None:
+    # A panel's join is not worth an hour of detection.
+    ran: list[str] = []
+
+    def write_declared_copies(*_: Any) -> None:
+        raise RuntimeError("permission denied for table pv_planes")
+
+    def run_subjects(_store: Any, _publisher: Any, fault: Fault, _kind: Any, **_: Any) -> None:
+        ran.append(fault.name)
+
+    job_env.setattr(detect_faults, "write_declared_copies", write_declared_copies)
+    job_env.setattr(detect_faults, "run_subjects", run_subjects)
+
+    assert main(["detect-faults"]) == 1
+
+    assert ran == ["channel_silence", "appliance_standby"]
+    statuses = {s.name: s.status.status_code for s in _children(spans, _root(spans))}
+    assert statuses["declared copies"] is StatusCode.ERROR

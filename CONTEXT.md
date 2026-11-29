@@ -48,6 +48,14 @@ in a job's environment.
 
 _Avoid_: plant config, environment.
 
+## Declared copy
+
+What the site file and the fault list declare, copied into the database
+so a panel or the MCP bridge can join on it: the planes in `pv_planes`,
+every fault's references in `fault_references`. Rewritten at the start of
+every detect-faults run, a dry run too; a row no longer declared is
+deleted. The files stay the truth, the engine never reads a copy back.
+
 ## Plane
 
 One roof face of the PV plant with one orientation, keyed by name
@@ -188,6 +196,13 @@ the per-bucket evidence rows that formed it and at most three
 external faults' read cursors are the stored artifacts — everything else is
 recomputed from history on every run, so a redeploy cannot corrupt or lose
 state.
+
+## Run trace
+
+The trace of the detect-faults run that opened an episode, last raised
+its severity or ended it, kept on the row (`trace_id`) with the wall time
+of that run (`traced_at`). A run that finds the row unchanged leaves both
+alone, so the link leads to the run that last changed it.
 
 ## Episode event
 

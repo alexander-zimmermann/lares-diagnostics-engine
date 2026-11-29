@@ -129,6 +129,7 @@ def apply(
     fingerprint: str,
     externally_delivered: bool = False,
     read_through: datetime | None = None,
+    trace_id: str | None = None,
 ) -> tuple[EpisodeEvent, ...]:
     """`fingerprint` names the rule this run measured by, stamped on every
     row it makes or re-makes — never on a row it merely closes — so a later
@@ -137,7 +138,13 @@ def apply(
     engine only records them, and nothing downstream may notify a second
     time. `read_through` is how far a cursor-driven read went: the cursor
     moves there in this same transaction, so a failed write re-reads what
-    it failed on.
+    it failed on. `trace_id` is the trace of this run, None where it was
+    not traced: it is stamped on every row this call opens, raises in
+    severity or ends, and on no other, so the
+    link on a row leads to the run that last changed it, not to the last
+    hourly recompute that found it unchanged. `traced_at` is set beside it,
+    the wall time of that run: episodes are told in frontier time, and how
+    long a trace or a log line is kept counts from when the run ran.
 
     What comes back are the episode events this call actually wrote, each
     with the id of the row it hangs under — the new ones, and nothing a
@@ -151,11 +158,11 @@ def apply(
             INSERT INTO episodes (fault, subject, entity_kind, entity_ref,
                                   started_at, last_seen_at,
                                   ended_at, severity, peak_score, fingerprint,
-                                  externally_delivered)
+                                  externally_delivered, trace_id, traced_at)
             VALUES (%(fault)s, %(subject)s, %(entity_kind)s, %(entity_ref)s,
                     %(started_at)s, %(last_seen_at)s,
                     %(ended_at)s, %(severity)s, %(peak_score)s, %(fingerprint)s,
-                    %(externally_delivered)s)
+                    %(externally_delivered)s, %(trace_id)s, now())
             RETURNING id
             """,
             {
@@ -170,6 +177,7 @@ def apply(
                 "peak_score": episode.peak_score,
                 "fingerprint": fingerprint,
                 "externally_delivered": externally_delivered,
+                "trace_id": trace_id,
             },
         ).fetchone()
         if inserted is None:  # INSERT … RETURNING always yields the row
@@ -179,15 +187,18 @@ def apply(
             conn, inserted["id"], fault_name, episode.subject, episode.events
         )
     for episode_id, episode in updates:
-        conn.execute(
+        # The row joined to itself hands back the severity it had before.
+        before = conn.execute(
             """
-            UPDATE episodes
-            SET last_seen_at = GREATEST(last_seen_at, %(last_seen_at)s),
-                severity = GREATEST(severity, %(severity)s),
-                peak_score = GREATEST(peak_score, %(peak_score)s),
+            UPDATE episodes AS e
+            SET last_seen_at = GREATEST(e.last_seen_at, %(last_seen_at)s),
+                severity = GREATEST(e.severity, %(severity)s),
+                peak_score = GREATEST(e.peak_score, %(peak_score)s),
                 ended_at = %(ended_at)s,
                 fingerprint = %(fingerprint)s
-            WHERE id = %(id)s
+            FROM episodes AS was
+            WHERE e.id = %(id)s AND was.id = e.id
+            RETURNING was.severity AS severity_was
             """,
             {
                 "id": episode_id,
@@ -197,7 +208,13 @@ def apply(
                 "ended_at": episode.ended_at,
                 "fingerprint": fingerprint,
             },
-        )
+        ).fetchone()
+        if before is None:  # the row was read open in this same run
+            raise RuntimeError(f"episode update for id {episode_id} matched no row")
+        # Every step up counts, not only the first: the events table holds
+        # one escalation per episode, the severity can rise twice.
+        if episode.severity > before["severity_was"] or episode.ended_at is not None:
+            _stamp_trace(conn, episode_id, trace_id)
         _write_evidence(conn, episode_id, episode)
         recorded += _record_events(
             conn, episode_id, fault_name, episode.subject, episode.events
@@ -206,8 +223,10 @@ def apply(
         # The subject comes back off the close: the plan carries only the
         # row id, and the pointer on the bus names the channel.
         closed = conn.execute(
-            "UPDATE episodes SET ended_at = %(ended_at)s WHERE id = %(id)s RETURNING subject",
-            {"id": episode_id, "ended_at": ended_at},
+            "UPDATE episodes SET ended_at = %(ended_at)s,"
+            " trace_id = %(trace_id)s, traced_at = now()"
+            " WHERE id = %(id)s RETURNING subject",
+            {"id": episode_id, "ended_at": ended_at, "trace_id": trace_id},
         ).fetchone()
         if closed is None:  # the row was read open in this same transaction
             raise RuntimeError(f"episode close for id {episode_id} matched no row")
@@ -233,6 +252,16 @@ def entity_of(episode: Episode) -> Entity | None:
     if episode.entity is not None:
         return episode.entity
     return Entity(kind="channel", ref=episode.subject) if _GA.match(episode.subject) else None
+
+
+def _stamp_trace(
+    conn: psycopg.Connection[DictRow], episode_id: int, trace_id: str | None
+) -> None:
+    """The run's trace on a row it just escalated or ended."""
+    conn.execute(
+        "UPDATE episodes SET trace_id = %(trace_id)s, traced_at = now() WHERE id = %(id)s",
+        {"id": episode_id, "trace_id": trace_id},
+    )
 
 
 def _write_evidence(

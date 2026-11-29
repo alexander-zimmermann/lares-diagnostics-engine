@@ -19,7 +19,7 @@ log records and tests use those names.
 TSDB (hourly aggregates, ga_catalog) ─┐
 faults.yaml + site.yaml (lares)       ├─► lares-diagnostics-engine
 api.forecast.solar / api.open-meteo   ┘     │
-                                            ├─► TSDB (mcp_forecasts, satellite_radiation, episodes)
+                                            ├─► TSDB (mcp_forecasts, satellite_radiation, episodes, declared copies)
                                             ▼
                              NATS (forecast.pv.*, energy.pv.*, fault.*)
                                             │
@@ -49,8 +49,13 @@ lares-diagnostics-engine <subcommand>
 | `detect-faults`    | `20 * * * *`                  | Run the fault list: resolve scope, measure, fold into episodes, reconcile, publish `fault.*` |
 
 `detect-faults --dry-run` computes and logs everything and touches
-neither the database nor NATS. One failing fault does not take the
+neither the episodes nor NATS. One failing fault does not take the
 others down; the job still exits non-zero so the CronJob shows it.
+
+Before any fault measures, every `detect-faults` run (a dry run too)
+copies what the files declare into the database, so a panel can join on
+it: the site's planes into `pv_planes`, every fault's references into
+`fault_references`. Rows that are no longer declared are deleted.
 
 `satellite-radiation` pulls from its newest stored hour minus three days
 up to yesterday, so a run that was missed is made up by the next one; an
@@ -235,7 +240,7 @@ why, and what the single-pass window does and does not promise.
 All `MCP_*` env vars (kept for compatibility with the existing
 SealedSecret + Kyverno-clone topology shared with lares-mcp-bridge). Every
 job reads the site file at `MCP_SITE_FILE`; `detect-faults` additionally
-needs the write credentials (`MCP_DB_WRITE_*`, episodes and `fault_cursors` only),
+needs the write credentials (`MCP_DB_WRITE_*`: episodes, `fault_cursors` and the declared copies),
 `MCP_FAULTS_FILE` and a NATS identity for `fault.*`; `satellite-radiation`
 writes `satellite_radiation` with the same credentials. See
 [config.py](src/lares_diagnostics_engine/config.py) for the full list.
@@ -245,6 +250,9 @@ Tracing is on when `MCP_TRACING_ENDPOINT` names the OTLP/HTTP collector
 rendered ratio. Each run is one trace, `detect-faults` holds one span per
 fault, and every publish carries its `traceparent` in the NATS headers, so
 lares-agent-trigger continues an episode's explanation in the same trace.
+An episode row carries the trace id of the run that opened, last escalated
+or ended it (`episodes.trace_id`, NULL where that run was not sampled) and
+when that run ran (`episodes.traced_at`).
 
 ## Local dev
 
@@ -265,7 +273,10 @@ store and publisher ends (`test_runner`). The back-test is driven through
 its own boundary — one candidate entry and a fake connection that hands each
 measurement its rows and refuses anything but a read (`test_backtest`).
 Traces are read off an in-memory exporter: one root per CLI run with a span
-per fault (`test_subcommands`), and `traceparent` on every publish
-(`test_nats_publisher`).
+per fault (`test_subcommands`), `traceparent` on every publish
+(`test_nats_publisher`), and the run's trace id handed to the store
+(`test_runner`) and stamped on the rows that run changed
+(`test_episode_store`). The declared copies are read off a recording connection
+(`test_declared_copies`).
 Delivery is not tested here — the writer rules are tested in the bridge
 repo.

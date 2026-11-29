@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from opentelemetry import trace
 
 from lares_diagnostics_engine.episode_store import OpenEpisodeRow
 from lares_diagnostics_engine.episodes import (
@@ -30,6 +31,8 @@ from lares_diagnostics_engine.runner import LOOKBACK, Kind, run_subjects
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
+
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 _T0 = datetime(2026, 8, 30, 10, 0, tzinfo=UTC)
 _FRONTIER = _T0 + 8 * timedelta(hours=1)
@@ -55,6 +58,7 @@ class _Store:
         self.fingerprint: str | None = None
         self.externally_delivered = False
         self.read_through: datetime | None = None
+        self.trace_id: str | None = None
 
     @contextmanager
     def read(self) -> Iterator[Any]:
@@ -77,8 +81,10 @@ class _Store:
         fingerprint: str,
         externally_delivered: bool,
         read_through: datetime | None = None,
+        trace_id: str | None,
     ) -> tuple[EpisodeEvent, ...]:
         self.events.append("apply")
+        self.trace_id = trace_id
         self.applied = (tuple(inserts), tuple(updates), tuple(orphan_closes))
         self.fingerprint = fingerprint
         self.externally_delivered = externally_delivered
@@ -212,6 +218,30 @@ def test_a_kind_declaring_its_own_fingerprint_stamps_with_that() -> None:
     run_subjects(store, publisher, _fault(), kind, dry_run=False)
 
     assert store.fingerprint == "duration()@7"
+
+
+def test_the_store_is_handed_the_trace_of_the_run(spans: InMemorySpanExporter) -> None:
+    # The episode row links to the run that last changed it: the store gets
+    # the id of the trace the run is part of, as Tempo and the logs carry it.
+    events: list[str] = []
+    store, publisher = _Store(events), _Publisher(events)
+
+    with trace.get_tracer(__name__).start_as_current_span("detect-faults"):
+        run_subjects(store, publisher, _fault(), _kind(observations=_FIRING), dry_run=False)
+
+    (root,) = spans.get_finished_spans()
+    assert root.context is not None
+    assert store.trace_id == f"{root.context.trace_id:032x}"
+
+
+def test_a_run_outside_any_trace_hands_the_store_no_trace() -> None:
+    events: list[str] = []
+    store, publisher = _Store(events), _Publisher(events)
+
+    run_subjects(store, publisher, _fault(), _kind(observations=_FIRING), dry_run=False)
+
+    assert events[-1] == "apply"
+    assert store.trace_id is None
 
 
 def test_a_clear_is_published_before_its_row_closes() -> None:
