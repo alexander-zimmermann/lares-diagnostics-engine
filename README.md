@@ -19,7 +19,7 @@ log records and tests use those names.
 TSDB (hourly aggregates, ga_catalog) ─┐
 faults.yaml + site.yaml (lares)       ├─► lares-diagnostics-engine
 api.forecast.solar / api.open-meteo   ┘     │
-                                            ├─► TSDB (mcp_forecasts, episodes)
+                                            ├─► TSDB (mcp_forecasts, satellite_radiation, episodes)
                                             ▼
                              NATS (forecast.pv.*, energy.pv.*, fault.*)
                                             │
@@ -44,12 +44,19 @@ lares-diagnostics-engine <subcommand>
 |--------------------|-------------------------------|--------------|
 | `forecast-solar`   | `15 * * * *`                  | Pull PV forecast → `mcp_forecasts`, publish `forecast.pv.*` |
 | `forecast-weather` | `20 * * * *`                  | Pull Open-Meteo (ICON) forecast → `mcp_forecasts` |
+| `satellite-radiation` | `25 * * * *`               | Pull the satellite-derived irradiance of each plane (Open-Meteo, SARAH-3) → `satellite_radiation` |
 | `energy-balance`   | `*/15 * * * *`                | Today's kWh counters → `energy.pv.*` |
 | `detect-faults`    | `20 * * * *`                  | Run the fault list: resolve scope, measure, fold into episodes, reconcile, publish `fault.*` |
 
 `detect-faults --dry-run` computes and logs everything and touches
 neither the database nor NATS. One failing fault does not take the
 others down; the job still exits non-zero so the CronJob shows it.
+
+`satellite-radiation` pulls each plane from its newest stored hour minus
+three days up to yesterday, so a run that was missed is made up by the
+next one; a plane without rows starts at `MCP_SATELLITE_RADIATION_START_DATE`
+(default `2025-09-01`). `--start` / `--end` (`YYYY-MM-DD`) re-pull a
+chosen range. Hours SARAH-3 has not delivered yet are not stored.
 
 ## Fault detection
 
@@ -225,13 +232,14 @@ All `MCP_*` env vars (kept for compatibility with the existing
 SealedSecret + Kyverno-clone topology shared with lares-mcp-bridge). Every
 job reads the site file at `MCP_SITE_FILE`; `detect-faults` additionally
 needs the write credentials (`MCP_DB_WRITE_*`, episodes and `fault_cursors` only),
-`MCP_FAULTS_FILE` and a NATS identity for `fault.*`. See
+`MCP_FAULTS_FILE` and a NATS identity for `fault.*`; `satellite-radiation`
+writes `satellite_radiation` with the same credentials. See
 [config.py](src/lares_diagnostics_engine/config.py) for the full list.
 
 Tracing is on when `MCP_TRACING_ENDPOINT` names the OTLP/HTTP collector
 (`http://host:4318`); `MCP_TRACING_SAMPLING_RATIO` is the agent platform's
 rendered ratio. Each run is one trace, `detect-faults` holds one span per
-fault, and every publish carries its `traceparent` in the NATS headers, so
+fault, `satellite-radiation` one per plane request, and every publish carries its `traceparent` in the NATS headers, so
 lares-agent-trigger continues an episode's explanation in the same trace.
 
 ## Local dev

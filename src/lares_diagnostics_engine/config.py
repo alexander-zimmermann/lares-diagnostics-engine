@@ -6,6 +6,7 @@ server uses already inject these into the namespace.
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -70,6 +71,12 @@ class Settings(BaseSettings):
     forecast_weather_base_url: str = "https://api.open-meteo.com/v1/forecast"
     forecast_weather_model: str = "icon_seamless"
     forecast_weather_forecast_hours: int = 48
+
+    # Open-Meteo satellite archive — keyless, EUMETSAT SARAH-3 per plane.
+    # The start date is where a plane without rows begins: the first day
+    # of the healthy year the performance ratios were calibrated on.
+    satellite_radiation_base_url: str = "https://satellite-api.open-meteo.com/v1/archive"
+    satellite_radiation_start_date: date = date(2025, 9, 1)
 
     @model_validator(mode="after")
     def _resolve_db_secret_files(self) -> Settings:
