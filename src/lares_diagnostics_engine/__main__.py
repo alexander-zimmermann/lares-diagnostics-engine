@@ -19,6 +19,7 @@ from .logging_setup import configure_logging, get_logger
 SUBCOMMANDS: tuple[str, ...] = (
     "forecast-solar",
     "forecast-weather",
+    "satellite-radiation",
     "energy-balance",
     "detect-faults",
 )
