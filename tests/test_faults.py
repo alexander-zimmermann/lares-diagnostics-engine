@@ -13,6 +13,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 
+from lares_diagnostics_engine import runner
 from lares_diagnostics_engine.faults import (
     _SCHEMA_PATH,
     AmbientReference,
@@ -24,6 +25,7 @@ from lares_diagnostics_engine.faults import (
     ExchangerRoles,
     FaultList,
     MeasurementKind,
+    ReferenceValue,
     Roles,
     RoomRule,
     SummaryRoles,
@@ -1349,11 +1351,50 @@ faults:
     kind: deviation
     expectation: forecast_solar
     parameters:
+      window_days: 5
+      min_window_fraction: 0.8
       min_shortfall_pct: 35
       min_expected_kwh: 3
     target:
       ga: "15/4/11"
 """
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def _ratios(value: float) -> str:
+    return "".join(f"          {month}: {value}\n" for month in _MONTHS)
+
+
+# The same fault judged against the satellite reference: per plane, with
+# each plane's performance ratio per calendar month as its reference.
+_SATELLITE = (
+    """
+faults:
+  - name: pv_underperformance
+    sentence: "Eine Dachfläche hat über die letzten 5 Tage im Schnitt mehr als
+      15 % weniger erzeugt, als Satellit und ihr Wirkungsgrad erwarten lassen."
+    unit: "× des erlaubten Fehlbetrags"
+    kind: deviation
+    expectation: satellite_radiation
+    parameters:
+      window_days: 5
+      min_window_fraction: 0.8
+      min_shortfall_pct: 15
+      min_expected_kwh: 7.5
+    references:
+      West:
+        performance_ratio:
+"""
+    + _ratios(0.7)
+    + """      Ost:
+        performance_ratio:
+"""
+    + _ratios(0.72)
+    + """    target:
+      ga: "15/4/11"
+"""
+)
 
 
 def test_deviation_fault_loads_a_named_expectation(tmp_path: Path) -> None:
@@ -1365,7 +1406,12 @@ def test_deviation_fault_loads_a_named_expectation(tmp_path: Path) -> None:
     assert fault.scope is None
     assert fault.rooms == ()
     assert fault.roles is None
-    assert fault.parameters == {"min_shortfall_pct": 35, "min_expected_kwh": 3}
+    assert fault.parameters == {
+        "window_days": 5,
+        "min_window_fraction": 0.8,
+        "min_shortfall_pct": 35,
+        "min_expected_kwh": 3,
+    }
     assert fault.target == Target(ga="15/4/11")
 
 
@@ -1380,6 +1426,153 @@ def test_expectation_fault_needs_its_floor(tmp_path: Path) -> None:
     body = _EXPECTATION.replace("      min_expected_kwh: 3\n", "")
     with pytest.raises(ValueError, match=r"'pv_underperformance'.*min_expected_kwh"):
         FaultList.load(_write(tmp_path, body))
+
+
+def test_a_window_cannot_outgrow_what_a_scheduled_run_reads(tmp_path: Path) -> None:
+    # A scheduled run measures the last LOOKBACK days: a longer window would
+    # load, never fill, and leave the plant dataless for good.
+    days = runner.LOOKBACK.days
+    FaultList.load(_write(tmp_path, _EXPECTATION.replace("window_days: 5", f"window_days: {days}")))
+    body = _EXPECTATION.replace("window_days: 5", f"window_days: {days + 1}")
+    with pytest.raises(ValueError, match=r"'pv_underperformance'.*window_days"):
+        FaultList.load(_write(tmp_path, body))
+
+
+@pytest.mark.parametrize("parameter", ["window_days: 5", "min_window_fraction: 0.8"])
+def test_expectation_fault_needs_its_window(tmp_path: Path, parameter: str) -> None:
+    # The level is a mean over a trailing window: how long it is and how
+    # much of it must be judged are part of the rule, never a default.
+    body = _EXPECTATION.replace(f"      {parameter}\n", "")
+    name = parameter.split(":")[0]
+    with pytest.raises(ValueError, match=rf"'pv_underperformance'.*{name}"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_a_window_is_whole_days(tmp_path: Path) -> None:
+    body = _EXPECTATION.replace("window_days: 5", "window_days: 2.5")
+    with pytest.raises(ValueError, match=r"'pv_underperformance'.*window_days"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_the_gate_is_named_as_the_expectation_names_it(tmp_path: Path) -> None:
+    # A gate in another expectation's unit is a line nothing would read.
+    body = _SATELLITE.replace("min_expected_kwh: 7.5", "min_expected_wh: 500")
+    with pytest.raises(ValueError) as excinfo:
+        FaultList.load(_write(tmp_path, body))
+    assert str(excinfo.value).endswith(
+        "fault 'pv_underperformance': parameters: min_expected_wh is not the gate of "
+        "satellite_radiation — that is min_expected_kwh"
+    )
+
+
+def test_satellite_expectation_loads_a_performance_ratio_per_plane(tmp_path: Path) -> None:
+    [fault] = FaultList.load(_write(tmp_path, _SATELLITE))
+    assert fault.expectation is DeviationExpectation.SATELLITE_RADIATION
+    # Carried as every fault's references are: the plane, the month, the value.
+    assert len(fault.reference_values) == 24
+    assert ReferenceValue(subject="West", name="jan", value=0.7) in fault.reference_values
+    assert ReferenceValue(subject="Ost", name="dec", value=0.72) in fault.reference_values
+    # The healthy levels are the drift kinds' shape, and this is not one.
+    assert fault.references == ()
+
+
+def test_satellite_expectation_needs_its_references(tmp_path: Path) -> None:
+    start = _SATELLITE.index("    references:")
+    body = _SATELLITE[:start] + _SATELLITE[_SATELLITE.index("    target:") :]
+    with pytest.raises(ValueError, match=r"'pv_underperformance'.*references"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_a_performance_ratio_names_every_month(tmp_path: Path) -> None:
+    body = _SATELLITE.replace("          nov: 0.72\n", "")
+    with pytest.raises(ValueError, match=r"'pv_underperformance'.*nov"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_a_performance_ratio_of_zero_rejected(tmp_path: Path) -> None:
+    # A plane expected to deliver nothing could never fall short of it.
+    body = _SATELLITE.replace("          jan: 0.72\n", "          jan: 0\n")
+    with pytest.raises(ValueError, match=r"'pv_underperformance'.*jan"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_references_on_the_forecast_expectation_rejected(tmp_path: Path) -> None:
+    # One curve for the whole plant: there is no plane to declare one for.
+    body = _SATELLITE.replace("expectation: satellite_radiation", "expectation: forecast_solar")
+    with pytest.raises(ValueError, match=r"'pv_underperformance': references: only"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_references_on_a_room_deviation_rejected(tmp_path: Path) -> None:
+    body = _DEVIATION + """    references:
+      EG.Büro:
+        healthy_pct: 50
+"""
+    with pytest.raises(ValueError, match=r"'fbh_cold': references: only"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def _pv_site(*planes: str) -> Site:
+    return Site(
+        location=Location(latitude=50.62598, longitude=6.02435),
+        timezone="Europe/Berlin",
+        planes=tuple(
+            Plane(key=key, inverter_id=n, tilt=17.0, azimuth=0.0, kwp=6.0)
+            for n, key in enumerate(planes, start=1)
+        ),
+    )
+
+
+def test_references_for_exactly_the_sites_planes_fit(tmp_path: Path) -> None:
+    faults = FaultList.load(_write(tmp_path, _SATELLITE))
+    check_against_site(faults, _pv_site("West", "Ost"))
+
+
+def test_a_plane_of_the_site_without_a_ratio_is_named(tmp_path: Path) -> None:
+    faults = FaultList.load(_write(tmp_path, _SATELLITE))
+    with pytest.raises(ValueError) as excinfo:
+        check_against_site(faults, _pv_site("West", "Ost", "Süd"))
+    assert str(excinfo.value).endswith(
+        "fault 'pv_underperformance': references: the site's plane 'Süd' has no "
+        "performance ratio"
+    )
+
+
+def test_a_reference_for_a_plane_the_site_lacks_is_named(tmp_path: Path) -> None:
+    faults = FaultList.load(_write(tmp_path, _SATELLITE))
+    with pytest.raises(ValueError) as excinfo:
+        check_against_site(faults, _pv_site("West"))
+    assert str(excinfo.value).endswith(
+        "fault 'pv_underperformance': references: 'Ost' is not a plane of the site"
+    )
+
+
+def test_two_planes_that_would_share_a_subject_are_named(tmp_path: Path) -> None:
+    # 'West' and 'WEST' are two planes and one subject: one would judge
+    # over the other.
+    faults = FaultList.load(_write(tmp_path, _SATELLITE))
+    with pytest.raises(ValueError) as excinfo:
+        check_against_site(faults, _pv_site("West", "Ost", "WEST"))
+    assert str(excinfo.value).endswith(
+        "fault 'pv_underperformance': the site's planes 'WEST' and 'West' share the "
+        "subject 'west'"
+    )
+
+
+def test_the_forecast_expectation_is_not_held_against_the_planes(tmp_path: Path) -> None:
+    faults = FaultList.load(_write(tmp_path, _EXPECTATION))
+    check_against_site(faults, _pv_site("West", "Ost"))
+
+
+def test_every_faults_references_are_carried_as_subject_name_value(tmp_path: Path) -> None:
+    # One reader for all of them — and the drift kinds keep their own shape.
+    faults = FaultList.load(_write(tmp_path, _DRIFT))
+    fault = faults.get("appliance_standby")
+    assert fault.reference_values == (
+        ReferenceValue("Küche.K15-L1.Gefrierschrank", "healthy_ma", 48.0),
+        ReferenceValue("Hauswirtschaftsraum.K4-L1.Waschmaschine", "healthy_ma", 0.0),
+    )
+    assert [reference.healthy for reference in fault.references] == [48, 0]
 
 
 def test_expectation_fault_may_hold_its_verdict_until_a_local_hour(tmp_path: Path) -> None:
@@ -1656,6 +1849,7 @@ def test_every_measured_kind_defaults_to_explained(tmp_path: Path) -> None:
         _UNEXPLAINED_RAIN,
         _DEVIATION,
         _EXPECTATION,
+        _SATELLITE,
         _VOLUME,
     ):
         for fault in FaultList.load(_write(tmp_path, body)):

@@ -146,10 +146,12 @@ def measure(
 
 
 def fold(
-    *,
     fault_name: str,
     measured: Measured[list[SeverityWrite]],
     open_rows: Sequence[OpenEpisodeRow],
+    _history_scores: Sequence[float],
+    _frontier: datetime,
+    /,
 ) -> tuple[Episode, ...]:
     """The runner's fold hook: severity writes in, episodes out — seeded
     with the severities the stored open rows carry, so a write continues

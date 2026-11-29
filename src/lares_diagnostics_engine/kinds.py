@@ -16,9 +16,10 @@ Channel silence and constancy measure per channel but report per main group
 plan. Consistency measures per summary and reports house-wide, on one
 address, through the same group rule. Both deviation shapes measure what
 the site declares: a room on the channel the site names for it, and —
-where the fault names an expectation — the plant's whole-day yield
-against the kWh its named model expected of it, in days rather than
-hours. The volume watchdog runs over the engine's own episode stream.
+where the fault names an expectation — a whole day's yield against the
+kWh its named model expected, in days rather than hours, per plane where
+the model knows the planes apart and rolled up onto the plant's address.
+The volume watchdog runs over the engine's own episode stream.
 External faults run the loop the other way round: Basalte detects, writes
 the severity itself and delivers itself; the engine reads those writes
 back off the bus archive, records episodes marked externally delivered,
@@ -151,22 +152,27 @@ def _room_deviation(site: Site) -> Kind[Any, Any]:
 
 def _daily_yield(fault: Fault, site: Site) -> Kind[Any, Any]:
     """The deviation kind's other shape: a fault that names an expectation
-    measures the plant's whole-day yield against it, in daily buckets, on
-    the plant's one declared address. The plant is what the site file
-    declares — which inverters, and what each can make in an hour — so the
-    shape is built around the loaded site rather than declared once; and
-    the frontier reads the fault too, for the local hour it may declare
-    before which yesterday is not yet judged.
+    measures a whole day's yield against it, in daily buckets — per plane
+    or for the plant, as the expectation knows it — and rolls its subjects
+    up onto the plant's one declared address. The plant is what the site
+    file declares — which inverters, and what each can make in an hour —
+    so the shape is built around the loaded site rather than declared
+    once; the frontier and the plan read the fault too, for the local hour
+    before which yesterday is not yet judged and for the rule the publish
+    names. How far back the shape can be measured is the expectation's to
+    say: its stored series is what a day is short of.
     """
     return Kind(
         event="daily_yield_run",
         delivery="ga",
         frontier=partial(deviation.yield_frontier, fault=fault, site=site),
         measure=partial(deviation.measure_yield, site=site),
-        publish_for=deviation.publish_for_plant,
+        # An episode ends on a measured recovery, never on unjudged days.
+        fold=deviation.fold_yield,
+        plan=partial(deviation.plan_yield, fault=fault),
         payload=deviation.payload_yield,
         policy=deviation.YIELD_POLICY,
-        history=deviation.YIELD_HISTORY,
+        history=deviation.expectation_of(fault).history,
     )
 
 

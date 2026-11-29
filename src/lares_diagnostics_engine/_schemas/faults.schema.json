@@ -22,7 +22,7 @@
         "unit":       { "type": "string", "minLength": 1 },
         "kind":       { "enum": ["drift", "duration", "deviation", "silence", "constancy", "consistency", "external", "volume"] },
         "signal":     { "enum": ["standby", "duty_cycle", "recovery", "unexplained_rain"] },
-        "expectation": { "enum": ["forecast_solar"] },
+        "expectation": { "enum": ["forecast_solar", "satellite_radiation"] },
         "parameters": {
           "type": "object",
           "minProperties": 1,
@@ -219,18 +219,30 @@
           }
         },
         {
-          "$comment": "The deviation kind's other shape: a daily yield against a named model.",
+          "$comment": "The deviation kind's other shape: a daily yield against a named model, judged as the mean shortfall over a trailing window of days. The gate belongs to the expectation, so the loader requires it by name.",
           "if":   { "required": ["expectation"] },
           "then": {
             "properties": {
               "parameters": {
-                "required": ["min_shortfall_pct", "min_expected_kwh"],
+                "required": ["window_days", "min_window_fraction", "min_shortfall_pct"],
                 "properties": {
+                  "window_days":         { "type": "integer", "minimum": 1, "maximum": 30 },
+                  "min_window_fraction": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
                   "min_shortfall_pct": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
                   "min_expected_kwh":  { "type": "number", "exclusiveMinimum": 0 },
                   "judge_after_local_hour": { "type": "number", "minimum": 0, "exclusiveMaximum": 24 }
                 }
               }
+            }
+          }
+        },
+        {
+          "$comment": "The satellite expectation is per plane: each plane's performance ratio per calendar month is its declared reference.",
+          "if":   { "properties": { "expectation": { "const": "satellite_radiation" } }, "required": ["expectation"] },
+          "then": {
+            "required": ["references"],
+            "properties": {
+              "references": { "$ref": "#/$defs/performanceRatioReferences" }
             }
           }
         }
@@ -298,6 +310,34 @@
           "healthy_pct": { "type": "number", "minimum": 0, "maximum": 100 }
         },
         "required": ["healthy_pct"],
+        "additionalProperties": false
+      }
+    },
+    "performanceRatioReferences": {
+      "$comment": "Keyed by plane, as the site keys it: the share of its satellite-derived expectation a healthy plane delivers, per calendar month.",
+      "additionalProperties": {
+        "properties": {
+          "performance_ratio": {
+            "type": "object",
+            "properties": {
+              "jan": { "type": "number", "exclusiveMinimum": 0 },
+              "feb": { "type": "number", "exclusiveMinimum": 0 },
+              "mar": { "type": "number", "exclusiveMinimum": 0 },
+              "apr": { "type": "number", "exclusiveMinimum": 0 },
+              "may": { "type": "number", "exclusiveMinimum": 0 },
+              "jun": { "type": "number", "exclusiveMinimum": 0 },
+              "jul": { "type": "number", "exclusiveMinimum": 0 },
+              "aug": { "type": "number", "exclusiveMinimum": 0 },
+              "sep": { "type": "number", "exclusiveMinimum": 0 },
+              "oct": { "type": "number", "exclusiveMinimum": 0 },
+              "nov": { "type": "number", "exclusiveMinimum": 0 },
+              "dec": { "type": "number", "exclusiveMinimum": 0 }
+            },
+            "required": ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["performance_ratio"],
         "additionalProperties": false
       }
     },

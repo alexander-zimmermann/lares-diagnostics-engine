@@ -574,6 +574,14 @@ def test_a_candidate_naming_a_room_the_site_lacks_is_refused() -> None:
         backtest_fault(_Conn({}), entry, weeks=1, site=_ROOM_SITE)
 
 
+_YIELD_PARAMETERS = {
+    "window_days": 5,
+    "min_window_fraction": 0.8,
+    "min_shortfall_pct": 15,
+    "min_expected_kwh": 7.5,
+}
+
+
 def test_a_daily_yield_candidate_without_a_site_says_so() -> None:
     # The plant's shape measures what the site declares — which inverters,
     # and what each can make in an hour.
@@ -583,7 +591,7 @@ def test_a_daily_yield_candidate_without_a_site_says_so() -> None:
         "unit": "× des erlaubten Fehlbetrags",
         "kind": "deviation",
         "expectation": "forecast_solar",
-        "parameters": {"min_shortfall_pct": 35, "min_expected_kwh": 3},
+        "parameters": _YIELD_PARAMETERS,
         "target": {"ga": "15/4/11"},
     }
     with pytest.raises(ValueError, match="site"):
@@ -640,7 +648,7 @@ _YIELD_ENTRY = {
     "unit": "× des erlaubten Fehlbetrags",
     "kind": "deviation",
     "expectation": "forecast_solar",
-    "parameters": {"min_shortfall_pct": 35, "min_expected_kwh": 3},
+    "parameters": _YIELD_PARAMETERS,
     "target": {"ga": "15/4/11"},
 }
 
@@ -675,3 +683,142 @@ def test_the_duty_cycle_shape_stops_where_a_scheduled_run_does() -> None:
     # The one signal that reads the bus archive rather than an aggregate.
     with pytest.raises(ValueError, match="5 weeks reaches past the 4 weeks"):
         backtest_fault(_Conn({}), _DUTY_CYCLE_ENTRY, weeks=5)
+
+
+# --- a plane against its satellite reference -------------------------------
+
+_INVERTER_FRONTIER = "SELECT max(bucket) AS newest FROM solaredge_inverter_1h"
+_INVERTER_CLOSES = "energytotal_last AS wh"
+_SATELLITE_NEWEST = "HAVING count(*)"
+_SATELLITE_HOURS = "SELECT plane, time, gti_w_m2 FROM satellite_radiation"
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+_PV_SITE = Site(
+    location=Location(latitude=50.62598, longitude=6.02435),
+    timezone="Europe/Berlin",
+    planes=(
+        Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.0),
+        Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.0),
+    ),
+)
+
+_SATELLITE_ENTRY = {
+    "name": "candidate_pv",
+    "sentence": "Eine Dachfläche hat über 5 Tage im Schnitt zu wenig erzeugt.",
+    "unit": "× des erlaubten Fehlbetrags",
+    "kind": "deviation",
+    "expectation": "satellite_radiation",
+    "parameters": _YIELD_PARAMETERS,
+    "references": {
+        "West": {"performance_ratio": dict.fromkeys(_MONTHS, 0.5)},
+        "Ost": {"performance_ratio": dict.fromkeys(_MONTHS, 0.5)},
+    },
+    "target": {"ga": "15/4/11"},
+}
+
+_DAY = timedelta(days=1)
+_D0 = datetime(2026, 6, 1, tzinfo=UTC)
+# Fourteen days; the satellite knows the first twelve completely.
+_LAST_SATELLITE_DAY = _D0 + 11 * _DAY
+
+
+def _satellite_rows() -> list[dict[str, Any]]:
+    """Twelve complete days per plane: ten hours of 1 000 W/m², the rest
+    night — 10 kWh/m², which a 6 kWp plane at a ratio of 0.5 turns into an
+    expected 30 kWh."""
+    return [
+        {
+            "plane": plane,
+            "time": _D0 + day * _DAY + hour * _HOUR,
+            "gti_w_m2": 1000.0 if 6 <= hour < 16 else 0.0,
+        }
+        for plane in ("West", "Ost")
+        for day in range(12)
+        for hour in range(24)
+    ]
+
+
+def _counter_rows(inverter_id: int, daily_kwh: Mapping[int, float]) -> list[dict[str, Any]]:
+    """One close per evening and one per noon: the day's production lands
+    in the step from the evening before."""
+    rows: list[dict[str, Any]] = []
+    total = 0.0
+    for day in range(-1, 14):
+        total += daily_kwh.get(day, 0.0) * 1000.0
+        for hour in (12, 19):
+            rows.append(
+                {
+                    "bucket": _D0 + day * _DAY + hour * _HOUR,
+                    "inverter_id": inverter_id,
+                    "wh": total,
+                }
+            )
+    return rows
+
+
+def _pv_conn() -> _Conn:
+    # The west at half from day 4 on, the east at its expectation.
+    west = {day: 30.0 if day < 4 else 15.0 for day in range(14)}
+    east = dict.fromkeys(range(14), 30.0)
+    return _Conn(
+        {
+            _INVERTER_FRONTIER: [{"newest": _D0 + 13 * _DAY + 19 * _HOUR}],
+            _SATELLITE_NEWEST: [
+                {"plane": "West", "newest": _LAST_SATELLITE_DAY},
+                {"plane": "Ost", "newest": _LAST_SATELLITE_DAY},
+            ],
+            _SATELLITE_HOURS: _satellite_rows(),
+            _INVERTER_CLOSES: _counter_rows(1, west) + _counter_rows(2, east),
+        }
+    )
+
+
+def test_a_satellite_candidate_is_judged_per_plane() -> None:
+    result = backtest_fault(_pv_conn(), _SATELLITE_ENTRY, weeks=2, site=_PV_SITE)
+
+    # The newest day both sides know completely is the satellite's.
+    assert result.frontier == _LAST_SATELLITE_DAY
+    (episode,) = result.episodes
+    assert (episode.subject, episode.label) == ("west", "West")
+    # Halved from day 4: one day in five is 10 %, the second makes it 20 %.
+    assert episode.started_at == _D0 + 5 * _DAY
+    assert episode.ended_at is None
+    assert episode.peak_score == pytest.approx(50.0 / 15.0)
+    assert result.measured["expectation"] == "satellite_radiation"
+    assert result.measured["subjects"]["west"] == {
+        "judged_days": 12,
+        "mean_shortfall_pct": 50.0,
+        "short_since": (_D0 + 5 * _DAY).isoformat(),
+    }
+    assert result.measured["subjects"]["ost"]["short_since"] is None
+
+
+def test_a_satellite_candidate_reads_past_the_forecasts_ninety_days() -> None:
+    # What bounds this shape is the satellite series, kept three years.
+    result = backtest_fault(_pv_conn(), _SATELLITE_ENTRY, weeks=60, site=_PV_SITE)
+    assert result.window_start == _LAST_SATELLITE_DAY - 60 * _WEEK
+
+
+def test_a_satellite_candidate_stops_where_its_series_does() -> None:
+    with pytest.raises(ValueError, match="157 weeks reaches past the 156 weeks"):
+        backtest_fault(_Conn({}), _SATELLITE_ENTRY, weeks=157, site=_PV_SITE)
+
+
+def test_a_satellite_candidate_is_held_against_the_sites_planes() -> None:
+    site = Site(
+        location=_PV_SITE.location, timezone=_PV_SITE.timezone, planes=_PV_SITE.planes[:1]
+    )
+    with pytest.raises(ValueError, match="'Ost' is not a plane of the site"):
+        backtest_fault(_Conn({}), _SATELLITE_ENTRY, weeks=1, site=site)
+
+
+def test_without_a_complete_satellite_day_there_is_nothing_to_back_test() -> None:
+    conn = _Conn(
+        {
+            _INVERTER_FRONTIER: [{"newest": _D0 + 13 * _DAY + 19 * _HOUR}],
+            _SATELLITE_NEWEST: [{"plane": "West", "newest": _LAST_SATELLITE_DAY}],
+        }
+    )
+    with pytest.raises(ValueError, match="holds no data"):
+        backtest_fault(conn, _SATELLITE_ENTRY, weeks=1, site=_PV_SITE)
