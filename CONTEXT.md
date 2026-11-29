@@ -66,12 +66,14 @@ _Avoid_: panel, optimizer.
 
 ## Performance ratio
 
-The share of its satellite-derived expectation a healthy plane delivers:
-twelve declared numbers per plane, one per calendar month, calibrated once
-on a fixed healthy year and moved only by pull request — never a trailing
-window, which would adopt a standing fault as normal. They are the plane's
-references in the fault list, not a fact of the site: how much a healthy
-plane delivers is a judgement
+The share of the light reaching its cells that a healthy plane delivers
+as energy, below its inverter's limit: one declared number per plane,
+calibrated once on a fixed healthy stretch and moved only by pull request
+— never a trailing window, which would adopt a standing fault as normal.
+Where the sun stands is not in it: the angle of the beam, the glass's
+reflection and a declared horizon are computed hour by hour from the
+site's geometry. It is the plane's reference in the fault list, not a fact
+of the site: how much a healthy plane delivers is a judgement
 ([lares ADR 0010](https://github.com/alexander-zimmermann/lares/blob/main/docs/adr/0010-fault-references-are-declared-never-derived.md)).
 
 _Avoid_: efficiency, yield factor; "PR" never means a pull request here.
@@ -140,7 +142,7 @@ the defaults do not fit — how it folds and plans.
 ## Reference
 
 What a fault judges a measurement against: a measured series (the
-satellite irradiance over a plane, the median module of a plane) or a
+satellite's sky over the site, the median module of a plane) or a
 declared number (a healthy standby, a performance ratio: the `references`
 in `faults.yaml`). Never a forecast
 ([lares ADR 0008](https://github.com/alexander-zimmermann/lares/blob/main/docs/adr/0008-hindsight-faults-judge-against-a-measured-reference.md)).

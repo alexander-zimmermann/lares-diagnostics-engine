@@ -1359,17 +1359,9 @@ faults:
       ga: "15/4/11"
 """
 
-_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-
-
-def _ratios(value: float) -> str:
-    return "".join(f"          {month}: {value}\n" for month in _MONTHS)
-
-
 # The same fault judged against the satellite reference: per plane, with
-# each plane's performance ratio per calendar month as its reference.
-_SATELLITE = (
-    """
+# each plane's performance ratio as its reference.
+_SATELLITE = """
 faults:
   - name: pv_underperformance
     sentence: "Eine Dachfläche hat über die letzten 5 Tage im Schnitt mehr als
@@ -1384,17 +1376,12 @@ faults:
       min_expected_kwh: 7.5
     references:
       West:
-        performance_ratio:
-"""
-    + _ratios(0.7)
-    + """      Ost:
-        performance_ratio:
-"""
-    + _ratios(0.72)
-    + """    target:
+        performance_ratio: 0.73
+      Ost:
+        performance_ratio: 0.74
+    target:
       ga: "15/4/11"
 """
-)
 
 
 def test_deviation_fault_loads_a_named_expectation(tmp_path: Path) -> None:
@@ -1468,10 +1455,11 @@ def test_the_gate_is_named_as_the_expectation_names_it(tmp_path: Path) -> None:
 def test_satellite_expectation_loads_a_performance_ratio_per_plane(tmp_path: Path) -> None:
     [fault] = FaultList.load(_write(tmp_path, _SATELLITE))
     assert fault.expectation is DeviationExpectation.SATELLITE_RADIATION
-    # Carried as every fault's references are: the plane, the month, the value.
-    assert len(fault.reference_values) == 24
-    assert ReferenceValue(subject="West", name="jan", value=0.7) in fault.reference_values
-    assert ReferenceValue(subject="Ost", name="dec", value=0.72) in fault.reference_values
+    # Carried as every fault's references are: the plane, the name, the value.
+    assert fault.reference_values == (
+        ReferenceValue(subject="West", name="performance_ratio", value=0.73),
+        ReferenceValue(subject="Ost", name="performance_ratio", value=0.74),
+    )
     # The healthy levels are the drift kinds' shape, and this is not one.
     assert fault.references == ()
 
@@ -1483,16 +1471,20 @@ def test_satellite_expectation_needs_its_references(tmp_path: Path) -> None:
         FaultList.load(_write(tmp_path, body))
 
 
-def test_a_performance_ratio_names_every_month(tmp_path: Path) -> None:
-    body = _SATELLITE.replace("          nov: 0.72\n", "")
-    with pytest.raises(ValueError, match=r"'pv_underperformance'.*nov"):
+def test_a_performance_ratio_per_month_rejected(tmp_path: Path) -> None:
+    # The sun's angle is the plane computation's business now: one number
+    # says what a healthy plane makes of the light that reaches its cells.
+    body = _SATELLITE.replace(
+        "performance_ratio: 0.73", "performance_ratio:\n          jan: 0.5\n          feb: 0.7"
+    )
+    with pytest.raises(ValueError, match=r"'pv_underperformance'.*performance_ratio"):
         FaultList.load(_write(tmp_path, body))
 
 
 def test_a_performance_ratio_of_zero_rejected(tmp_path: Path) -> None:
     # A plane expected to deliver nothing could never fall short of it.
-    body = _SATELLITE.replace("          jan: 0.72\n", "          jan: 0\n")
-    with pytest.raises(ValueError, match=r"'pv_underperformance'.*jan"):
+    body = _SATELLITE.replace("performance_ratio: 0.74", "performance_ratio: 0")
+    with pytest.raises(ValueError, match=r"'pv_underperformance'.*performance_ratio"):
         FaultList.load(_write(tmp_path, body))
 
 
@@ -1517,7 +1509,7 @@ def _pv_site(*planes: str) -> Site:
         location=Location(latitude=50.62598, longitude=6.02435),
         timezone="Europe/Berlin",
         planes=tuple(
-            Plane(key=key, inverter_id=n, tilt=17.0, azimuth=0.0, kwp=6.0)
+            Plane(key=key, inverter_id=n, tilt=17.0, azimuth=0.0, kwp=6.0, ac_limit_kw=4.0)
             for n, key in enumerate(planes, start=1)
         ),
     )
@@ -1544,6 +1536,23 @@ def test_a_reference_for_a_plane_the_site_lacks_is_named(tmp_path: Path) -> None
         check_against_site(faults, _pv_site("West"))
     assert str(excinfo.value).endswith(
         "fault 'pv_underperformance': references: 'Ost' is not a plane of the site"
+    )
+
+
+def test_a_plane_without_its_inverters_limit_is_named(tmp_path: Path) -> None:
+    # The expectation caps every hour at what the inverter delivers; a
+    # plane that does not say would be expected its full peak power.
+    faults = FaultList.load(_write(tmp_path, _SATELLITE))
+    site = _pv_site("West", "Ost")
+    unlimited = Site(
+        location=site.location,
+        timezone=site.timezone,
+        planes=(site.planes[0], Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=0.0, kwp=6.0)),
+    )
+    with pytest.raises(ValueError) as excinfo:
+        check_against_site(faults, unlimited)
+    assert str(excinfo.value).endswith(
+        "fault 'pv_underperformance': the site's plane 'Ost' declares no ac_limit_kw"
     )
 
 

@@ -81,8 +81,8 @@ class DeviationExpectation(StrEnum):
     # The weather-adjusted forecast.solar curve, integrated per day: one
     # curve for the whole plant.
     FORECAST_SOLAR = "forecast_solar"
-    # The satellite-derived irradiance on each plane, times the plane's
-    # peak power and its declared performance ratio for the month.
+    # What the satellite saw of the sky, brought onto each plane, times the
+    # plane's peak power and its declared performance ratio.
     SATELLITE_RADIATION = "satellite_radiation"
 
 
@@ -94,8 +94,8 @@ _EXPECTATION_GATE = {
     DeviationExpectation.SATELLITE_RADIATION: "min_expected_kwh",
 }
 
-# A performance ratio is declared per calendar month, under these names.
-MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+# The name a plane's performance ratio is declared under.
+PERFORMANCE_RATIO = "performance_ratio"
 
 
 # What each signal calls its declared healthy level. The unit is in the
@@ -423,11 +423,13 @@ def parse_entry(entry: Mapping[str, Any]) -> Fault:
 def check_against_site(faults: Iterable[Fault], site: Site) -> None:
     """Every room a fault names is a room of the site, and a fault judged
     against the satellite expectation declares a performance ratio for
-    exactly the site's planes. The fault says how cold a room may fall and
-    what a healthy plane delivers, the site which channel reads the room
-    and which planes there are; a room the site does not declare would be
-    measured on nothing, and a plane without its ratio could not be
-    expected anything of. Every problem is reported at once, by fault.
+    exactly the site's planes, each of which states its inverter's limit.
+    The fault says how cold a room may fall and what a healthy plane
+    delivers, the site which channel reads the room and which planes there
+    are; a room the site does not declare would be measured on nothing, a
+    plane without its ratio could not be expected anything of, and one
+    without its limit would be expected more than its inverter can give.
+    Every problem is reported at once, by fault.
     """
     problems = [
         f"fault {fault.name!r}: rooms: {rule.match!r} is not a room of the site"
@@ -448,6 +450,11 @@ def check_against_site(faults: Iterable[Fault], site: Site) -> None:
             f"fault {fault.name!r}: references: the site's plane {key!r} has no "
             f"performance ratio"
             for key in sorted(planes - declared)
+        )
+        problems.extend(
+            f"fault {fault.name!r}: the site's plane {plane.key!r} declares no ac_limit_kw"
+            for plane in site.planes
+            if plane.ac_limit_kw is None
         )
         subjects: dict[str, str] = {}
         for key in sorted(planes):

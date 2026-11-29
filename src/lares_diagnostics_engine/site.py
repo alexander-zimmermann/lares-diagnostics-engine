@@ -38,17 +38,32 @@ class Location:
 
 
 @dataclass(frozen=True, slots=True)
+class HorizonSector:
+    """Where the direct beam does not reach a plane: while the sun stands
+    between the two azimuths, in the plane's convention, and below the
+    elevation — a neighbour's roof, a row of trees."""
+
+    azimuth_from: float
+    azimuth_to: float
+    elevation: float
+
+
+@dataclass(frozen=True, slots=True)
 class Plane:
     """One roof plane: the inverter it feeds, its orientation in the
     Open-Meteo convention (0 south, negative east, positive west) and its
     rated peak power in kWp — the most the plane can physically make in an
-    hour, which is what a counter rise is bounded by."""
+    hour, which is what a counter rise is bounded by. `ac_limit_kw` is the
+    most its inverter delivers, where the site states it, and `horizon`
+    what stands between the plane and a low sun."""
 
     key: str
     inverter_id: int
     tilt: float
     azimuth: float
     kwp: float
+    ac_limit_kw: float | None = None
+    horizon: tuple[HorizonSector, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,9 +101,19 @@ class Site:
                 tilt=raw["tilt"],
                 azimuth=raw["azimuth"],
                 kwp=raw["kwp"],
+                ac_limit_kw=raw.get("ac_limit_kw"),
+                horizon=tuple(HorizonSector(**sector) for sector in raw.get("horizon", ())),
             )
             for key, raw in data["pv"]["planes"].items()
         )
+        for plane in planes:
+            for sector in plane.horizon:
+                # A sector is read from its first azimuth to its second.
+                if sector.azimuth_from >= sector.azimuth_to:
+                    raise ValueError(
+                        f"{path}: pv.planes.{plane.key}.horizon: the sector from "
+                        f"{sector.azimuth_from:g} to {sector.azimuth_to:g} runs backwards"
+                    )
         by_inverter: dict[int, Plane] = {}
         for plane in planes:
             # A counter belongs to one inverter; two planes claiming it

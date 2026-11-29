@@ -54,9 +54,10 @@ file and an entry here, and nothing else moves.
 
 An expectation also says *whom* it expects something of. The satellite
 reference knows what the sun put on each roof plane, so each plane is a
-subject of its own: its expected kWh is the day's irradiation times the
-plane's peak power times its declared performance ratio for the month,
-and its actual kWh is what its own inverter made. The forecast models
+subject of its own: its expected kWh is, hour by hour, the light that
+reaches its cells times its peak power times its declared performance
+ratio, capped at its inverter's limit, and its actual kWh is what its own
+inverter made. The forecast models
 both planes in one curve, so its one subject is the whole plant.
 
 Whole days, not hours: a cloud passing at noon is not a fault, and the
@@ -107,9 +108,10 @@ from zoneinfo import ZoneInfo
 
 from . import forecast_solar, satellite_radiation
 from .episodes import Entity, EpisodePolicy, EventKind, Observation, fold_observations
-from .faults import MONTHS, DeviationExpectation, Roles, Scope
+from .faults import PERFORMANCE_RATIO, DeviationExpectation, Roles, Scope
 from .groups import group_plan
 from .logging_setup import get_logger
+from .plane_irradiance import Sky, effective_irradiance
 from .reconcile import Measured, Window
 from .runs import split_runs
 from .silence import BUCKET, DEAD_MIN_BUCKETS, hourly_averages, like_match, resolve_scope
@@ -127,7 +129,7 @@ if TYPE_CHECKING:
     from .faults import Fault, RoomRule
     from .reconcile import Plan
     from .silence import Channel
-    from .site import Plane, Site
+    from .site import Location, Plane, Site
 
 log = get_logger(__name__)
 
@@ -601,7 +603,7 @@ class Expectation:
 
     expected: ExpectedOf
     history: timedelta
-    newest_day: Callable[[psycopg.Connection[DictRow], Site], datetime | None] | None = None
+    newest_day: Callable[[psycopg.Connection[DictRow]], datetime | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -654,7 +656,7 @@ def yield_frontier(
     newest_day = expectation_of(fault).newest_day
     if newest_day is None:
         return frontier
-    known = newest_day(conn, site)
+    known = newest_day(conn)
     return None if known is None else min(frontier, known)
 
 
@@ -861,71 +863,71 @@ def forecast_solar_expectation(
 
 def satellite_hours(
     conn: psycopg.Connection[DictRow], window_start: datetime
-) -> dict[str, list[tuple[datetime, float]]]:
-    """The stored tilted irradiance per plane since `window_start`, hour by
-    hour in W/m². A null hour is never stored, so a missing row is a hole,
-    not a zero."""
+) -> list[tuple[datetime, Sky]]:
+    """The stored sky over the site since `window_start`, hour by hour. A
+    null hour is never stored, so a missing row is a hole, not a zero."""
     rows = conn.execute(
         """
-        SELECT plane, time, gti_w_m2 FROM satellite_radiation
+        SELECT time, ghi_w_m2, dni_w_m2, dhi_w_m2 FROM satellite_radiation
         WHERE model = %(model)s AND time >= %(start)s
-        ORDER BY plane, time
+        ORDER BY time
         """,
         # The identity of these rows belongs to the series' own module.
         {"model": satellite_radiation.MODEL, "start": window_start},
     ).fetchall()
-    hours: dict[str, list[tuple[datetime, float]]] = defaultdict(list)
-    for row in rows:
-        hours[row["plane"]].append((row["time"], float(row["gti_w_m2"])))
-    return dict(hours)
+    return [
+        (
+            row["time"],
+            Sky(ghi=float(row["ghi_w_m2"]), dni=float(row["dni_w_m2"]), dhi=float(row["dhi_w_m2"])),
+        )
+        for row in rows
+    ]
 
 
-def irradiation_days(hours: Iterable[tuple[datetime, float]]) -> dict[datetime, float]:
-    """Hourly irradiance in W/m² summed into kWh/m² per UTC day — for the
-    days that have every one of their 24 hours, and for no other: a day
-    with a hole in it would expect too little, and a plane that made its
-    usual yield against it would look better than it is.
+def plane_expected_kwh(
+    hours: Iterable[tuple[datetime, Sky]],
+    *,
+    plane: Plane,
+    location: Location,
+    performance_ratio: float,
+) -> dict[datetime, float]:
+    """What a plane should have made per UTC day, out of the sky's hours.
 
-    Each stored value is a mean over one hour, so the day's sum of W/m² is
-    its Wh/m². An hour is counted to the UTC day its timestamp falls in;
-    the one row at midnight is a night zero whichever day it is given to.
+    Each hour is what reaches the plane's cells in W/m² — a mean over the
+    hour, so also its Wh/m² — times the plane's peak power in kWp times its
+    performance ratio, the share of that product a healthy plane delivers;
+    and never more than its inverter's limit, which on a clear summer noon
+    is what the plane makes whatever the sun adds.
+
+    A day counts with every one of its 24 hours, and no other: a day with
+    a hole in it would expect too little, and a plane that made its usual
+    yield against it would look better than it is. An hour is counted to
+    the UTC day its timestamp falls in; the one row at midnight is a night
+    zero whichever day it is given to.
     """
+    if plane.ac_limit_kw is None:
+        # The loader's cross-check says this where both files are loaded; a
+        # plane that got here without its limit still fails rather than be
+        # expected more than its inverter can give.
+        raise ValueError(f"plane {plane.key}: the site declares no ac_limit_kw")
     total: dict[datetime, float] = defaultdict(float)
     count: dict[datetime, int] = defaultdict(int)
-    for time, w_m2 in hours:
+    for time, sky in hours:
         day = utc_day(time)
-        total[day] += w_m2
+        reaching = effective_irradiance(plane, location, time, sky)
+        total[day] += min(plane.ac_limit_kw, plane.kwp * performance_ratio * reaching / 1000.0)
         count[day] += 1
+    return {day: total[day] for day in sorted(total) if count[day] == HOURS_PER_DAY}
+
+
+def performance_ratios(fault: Fault) -> dict[str, float]:
+    """The fault's declared performance ratio by plane key, read off the
+    references every fault carries."""
     return {
-        day: total[day] / 1000.0 for day in sorted(total) if count[day] == HOURS_PER_DAY
+        reference.subject: reference.value
+        for reference in fault.reference_values
+        if reference.name == PERFORMANCE_RATIO
     }
-
-
-def satellite_expected_kwh(
-    irradiation: Mapping[datetime, float],
-    *,
-    kwp: float,
-    performance_ratio: Mapping[int, float],
-) -> dict[datetime, float]:
-    """What a plane should have made per day: the day's irradiation in
-    kWh/m² times its peak power in kWp times its performance ratio for the
-    day's calendar month (1–12) — the share of that product a healthy
-    plane delivers, declared per month because the sun's angle moves it.
-    """
-    return {
-        day: kwh_m2 * kwp * performance_ratio[day.month] for day, kwh_m2 in irradiation.items()
-    }
-
-
-def performance_ratios(fault: Fault) -> dict[str, dict[int, float]]:
-    """The fault's declared performance ratios, by plane key and calendar
-    month (1–12), read off the references every fault carries."""
-    month_of = {name: number for number, name in enumerate(MONTHS, start=1)}
-    ratios: dict[str, dict[int, float]] = defaultdict(dict)
-    for reference in fault.reference_values:
-        if reference.name in month_of:
-            ratios[reference.subject][month_of[reference.name]] = reference.value
-    return dict(ratios)
 
 
 def satellite_radiation_expectation(
@@ -935,29 +937,27 @@ def satellite_radiation_expectation(
     fault: Fault,
     /,
 ) -> list[Expected]:
-    """The measured expectation: what the satellite saw land on each plane,
-    times what the plane is and what a healthy one makes of it. Per plane —
-    the two are never compared with each other, each only with its own
-    sun."""
+    """The measured expectation: what the satellite saw of the sky, brought
+    onto each plane, times what the plane is and what a healthy one makes
+    of it. Per plane — the two are never compared with each other, each
+    only with its own sky."""
     ratios = performance_ratios(fault)
-    missing = [plane.key for plane in site.planes if len(ratios.get(plane.key, {})) != 12]
+    missing = [plane.key for plane in site.planes if plane.key not in ratios]
     if missing:
         # The loader's cross-check says this where both files are loaded;
         # a fault that got here without it still fails rather than expect
         # nothing of a plane.
-        raise ValueError(
-            f"fault {fault.name}: no performance ratio for every month of "
-            f"{', '.join(missing)}"
-        )
+        raise ValueError(f"fault {fault.name}: no performance ratio for {', '.join(missing)}")
     hours = satellite_hours(conn, window_start)
     return [
         Expected(
             subject=entity_slug(plane.key),
             plane=plane.key,
             inverter_ids=(plane.inverter_id,),
-            kwh=satellite_expected_kwh(
-                irradiation_days(hours.get(plane.key, ())),
-                kwp=plane.kwp,
+            kwh=plane_expected_kwh(
+                hours,
+                plane=plane,
+                location=site.location,
                 performance_ratio=ratios[plane.key],
             ),
         )
@@ -965,38 +965,32 @@ def satellite_radiation_expectation(
     ]
 
 
-def satellite_newest_day(conn: psycopg.Connection[DictRow], site: Site) -> datetime | None:
-    """The newest UTC day the satellite series holds completely for every
-    plane of the site — None while one of them has no complete day at all.
-    Only the tail of the series is read: the lag is a day or two, and a
-    series that stopped longer ago than that freezes the frontier on the
-    last day it did complete."""
-    rows = conn.execute(
+def satellite_newest_day(conn: psycopg.Connection[DictRow]) -> datetime | None:
+    """The newest UTC day the satellite series holds completely — None
+    while it has no complete day at all. Only the tail of the series is
+    read: the lag is a day or two, and a series that stopped longer ago
+    than that freezes the frontier on the last day it did complete."""
+    row = conn.execute(
         """
-        SELECT plane, max(day) AS newest FROM (
-            SELECT plane, time_bucket('1 day', time) AS day
+        SELECT max(day) AS newest FROM (
+            SELECT time_bucket('1 day', time) AS day
             FROM satellite_radiation
             WHERE model = %(model)s
-              AND plane = ANY(%(planes)s)
               AND time >= (
                   SELECT max(time) FROM satellite_radiation WHERE model = %(model)s
               ) - make_interval(days => %(tail_days)s)
-            GROUP BY plane, day
+            GROUP BY day
             HAVING count(*) = %(hours)s
         ) complete
-        GROUP BY plane
         """,
         {
             "model": satellite_radiation.MODEL,
-            "planes": [plane.key for plane in site.planes],
             "tail_days": SATELLITE_TAIL.days,
             "hours": HOURS_PER_DAY,
         },
-    ).fetchall()
-    newest = {row["plane"]: row["newest"] for row in rows}
-    if any(plane.key not in newest for plane in site.planes):
-        return None
-    return min(utc_day(day) for day in newest.values())
+    ).fetchone()
+    newest = row["newest"] if row else None
+    return None if newest is None else utc_day(newest)
 
 
 # How far back each expectation's stored series reaches — what bounds a

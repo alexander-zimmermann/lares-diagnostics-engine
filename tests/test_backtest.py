@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from lares_diagnostics_engine import backtest_fault
+from lares_diagnostics_engine.deviation import plane_expected_kwh
+from lares_diagnostics_engine.plane_irradiance import Sky
 from lares_diagnostics_engine.silence import like_match
 from lares_diagnostics_engine.site import Location, Plane, Room, Site
 
@@ -690,16 +692,14 @@ def test_the_duty_cycle_shape_stops_where_a_scheduled_run_does() -> None:
 _INVERTER_FRONTIER = "SELECT max(bucket) AS newest FROM solaredge_inverter_1h"
 _INVERTER_CLOSES = "energytotal_last AS wh"
 _SATELLITE_NEWEST = "HAVING count(*)"
-_SATELLITE_HOURS = "SELECT plane, time, gti_w_m2 FROM satellite_radiation"
-
-_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_SATELLITE_HOURS = "SELECT time, ghi_w_m2, dni_w_m2, dhi_w_m2 FROM satellite_radiation"
 
 _PV_SITE = Site(
     location=Location(latitude=50.62598, longitude=6.02435),
     timezone="Europe/Berlin",
     planes=(
-        Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.0),
-        Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.0),
+        Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.0, ac_limit_kw=4.0),
+        Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.0, ac_limit_kw=4.0),
     ),
 )
 
@@ -711,8 +711,8 @@ _SATELLITE_ENTRY = {
     "expectation": "satellite_radiation",
     "parameters": _YIELD_PARAMETERS,
     "references": {
-        "West": {"performance_ratio": dict.fromkeys(_MONTHS, 0.5)},
-        "Ost": {"performance_ratio": dict.fromkeys(_MONTHS, 0.5)},
+        "West": {"performance_ratio": 0.75},
+        "Ost": {"performance_ratio": 0.75},
     },
     "target": {"ga": "15/4/11"},
 }
@@ -723,20 +723,33 @@ _D0 = datetime(2026, 6, 1, tzinfo=UTC)
 _LAST_SATELLITE_DAY = _D0 + 11 * _DAY
 
 
-def _satellite_rows() -> list[dict[str, Any]]:
-    """Twelve complete days per plane: ten hours of 1 000 W/m², the rest
-    night — 10 kWh/m², which a 6 kWp plane at a ratio of 0.5 turns into an
-    expected 30 kWh."""
+# Ten hours of even overcast and a night. Without a beam the two planes
+# cannot be told apart, so one number is what either should make of a day.
+_OVERCAST = Sky(ghi=400.0, dni=0.0, dhi=400.0)
+
+
+def _sky_hours() -> list[tuple[datetime, Sky]]:
+    """Twelve complete days."""
     return [
-        {
-            "plane": plane,
-            "time": _D0 + day * _DAY + hour * _HOUR,
-            "gti_w_m2": 1000.0 if 6 <= hour < 16 else 0.0,
-        }
-        for plane in ("West", "Ost")
+        (_D0 + day * _DAY + hour * _HOUR, _OVERCAST if 6 <= hour < 16 else Sky(0.0, 0.0, 0.0))
         for day in range(12)
         for hour in range(24)
     ]
+
+
+def _satellite_rows() -> list[dict[str, Any]]:
+    return [
+        {"time": time, "ghi_w_m2": sky.ghi, "dni_w_m2": sky.dni, "dhi_w_m2": sky.dhi}
+        for time, sky in _sky_hours()
+    ]
+
+
+# What a healthy plane makes of such a day. The expectation's own tests say
+# whether that number is right; here it only sets the counters, so that the
+# fold below is asked about halves and wholes.
+_HEALTHY_KWH = plane_expected_kwh(
+    _sky_hours(), plane=_PV_SITE.planes[0], location=_PV_SITE.location, performance_ratio=0.75
+)[_D0]
 
 
 def _counter_rows(inverter_id: int, daily_kwh: Mapping[int, float]) -> list[dict[str, Any]]:
@@ -759,15 +772,12 @@ def _counter_rows(inverter_id: int, daily_kwh: Mapping[int, float]) -> list[dict
 
 def _pv_conn() -> _Conn:
     # The west at half from day 4 on, the east at its expectation.
-    west = {day: 30.0 if day < 4 else 15.0 for day in range(14)}
-    east = dict.fromkeys(range(14), 30.0)
+    west = {day: _HEALTHY_KWH if day < 4 else _HEALTHY_KWH / 2 for day in range(14)}
+    east = dict.fromkeys(range(14), _HEALTHY_KWH)
     return _Conn(
         {
             _INVERTER_FRONTIER: [{"newest": _D0 + 13 * _DAY + 19 * _HOUR}],
-            _SATELLITE_NEWEST: [
-                {"plane": "West", "newest": _LAST_SATELLITE_DAY},
-                {"plane": "Ost", "newest": _LAST_SATELLITE_DAY},
-            ],
+            _SATELLITE_NEWEST: [{"newest": _LAST_SATELLITE_DAY}],
             _SATELLITE_HOURS: _satellite_rows(),
             _INVERTER_CLOSES: _counter_rows(1, west) + _counter_rows(2, east),
         }
@@ -817,7 +827,7 @@ def test_without_a_complete_satellite_day_there_is_nothing_to_back_test() -> Non
     conn = _Conn(
         {
             _INVERTER_FRONTIER: [{"newest": _D0 + 13 * _DAY + 19 * _HOUR}],
-            _SATELLITE_NEWEST: [{"plane": "West", "newest": _LAST_SATELLITE_DAY}],
+            _SATELLITE_NEWEST: [{"newest": None}],
         }
     )
     with pytest.raises(ValueError, match="holds no data"):

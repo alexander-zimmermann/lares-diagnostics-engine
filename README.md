@@ -44,7 +44,7 @@ lares-diagnostics-engine <subcommand>
 |--------------------|-------------------------------|--------------|
 | `forecast-solar`   | `15 * * * *`                  | Pull PV forecast → `mcp_forecasts`, publish `forecast.pv.*` |
 | `forecast-weather` | `20 * * * *`                  | Pull Open-Meteo (ICON) forecast → `mcp_forecasts` |
-| `satellite-radiation` | `25 * * * *`               | Pull the satellite-derived irradiance of each plane (Open-Meteo, SARAH-3) → `satellite_radiation` |
+| `satellite-radiation` | `25 * * * *`               | Pull what the satellite saw of the sky over the site: global, direct and diffuse irradiance (Open-Meteo, SARAH-3) → `satellite_radiation` |
 | `energy-balance`   | `*/15 * * * *`                | Today's kWh counters → `energy.pv.*` |
 | `detect-faults`    | `20 * * * *`                  | Run the fault list: resolve scope, measure, fold into episodes, reconcile, publish `fault.*` |
 
@@ -52,11 +52,11 @@ lares-diagnostics-engine <subcommand>
 neither the database nor NATS. One failing fault does not take the
 others down; the job still exits non-zero so the CronJob shows it.
 
-`satellite-radiation` pulls each plane from its newest stored hour minus
-three days up to yesterday, so a run that was missed is made up by the
-next one; a plane without rows starts at `MCP_SATELLITE_RADIATION_START_DATE`
-(default `2025-09-01`). `--start` / `--end` (`YYYY-MM-DD`) re-pull a
-chosen range. Hours SARAH-3 has not delivered yet are not stored.
+`satellite-radiation` pulls from its newest stored hour minus three days
+up to yesterday, so a run that was missed is made up by the next one; an
+empty table starts at `MCP_SATELLITE_RADIATION_START_DATE` (default
+`2025-09-01`). `--start` / `--end` (`YYYY-MM-DD`) re-pull a chosen range.
+Hours SARAH-3 has not delivered yet are not stored.
 
 ## Fault detection
 
@@ -81,7 +81,7 @@ carries:
   `expectation`, nor `consistency`, whose roles are its query.
 - `references` — the numbers a healthy subject is declared by, never
   derived from history: a `drift` fault's healthy level per device, and
-  the `performance_ratio` per plane and calendar month (`jan` … `dec`) of
+  the `performance_ratio` per plane of
   a `deviation` judged against `satellite_radiation` — for exactly the
   planes of the site, which is checked wherever both files are loaded.
 - `roles` — where a kind names channels by role, each a `LIKE` pattern:
@@ -110,8 +110,12 @@ The fault list says what counts as wrong; `site.yaml`, beside it in the
 same ConfigMap and mounted at `MCP_SITE_FILE`, says what the house is:
 `location`, `timezone`, and `pv.planes` keyed by plane name (`West`,
 `Ost`) with the `inverter_id` each plane feeds, its `tilt` and `azimuth`
-(Open-Meteo convention: 0 south, negative east, positive west) and its
-`kwp`, and `rooms` keyed as the catalog names carry them (`EG.Flur`) with
+(Open-Meteo convention: 0 south, negative east, positive west), its
+`kwp`, the `ac_limit_kw` of its inverter and, where something stands
+between the plane and a low sun, a `horizon` — sectors of `azimuth_from`,
+`azimuth_to` (the lower first; a sector across north is two) and the
+`elevation` below which the beam does not arrive —
+and `rooms` keyed as the catalog names carry them (`EG.Flur`) with
 the catalog name of the channel each room's `temperature` is read from.
 Every job reads it: `forecast-solar` takes the location and the planes
 (and expects the account's timezone to be the site's), `forecast-weather`
@@ -135,7 +139,7 @@ a room of the site wherever both are loaded (`check_against_site`).
 | `duration`   | A device draws current for longer than its declared limit. | device |
 | `drift`      | CUSUM against a healthy reference pinned in the entry, never derived from history. `signal` picks the series: `standby` (mA), `duty_cycle` (%), `recovery` (%, the one that walks downward), `unexplained_rain` (%, the hours a rain sensor reads wet while the stored weather shows no precipitation). | device, or one GA |
 | `consistency` | A summary channel disagrees with the members beneath it in the ETS building tree (the catalog's `space_path`) for at least `min_hours`: on while every member is off, or off while one is on. A room status against its lights, a floor's against every light on the floor; members are never the summaries below. | one GA |
-| `deviation`  | A value sits too far under its reference: a room against its setpoint while a gate holds, or a daily yield — the plausible rises of an inverter's counter between hourly closes — against a named `expectation`: `satellite_radiation` (per roof plane: the stored satellite irradiance × the plane's kWp × its declared `performance_ratio` for the month) or `forecast_solar` (the plant against its forecast). The mean shortfall over the judged days of the trailing `window_days` (at most the 30 days a scheduled run reads) is what is held against `min_shortfall_pct`; a day whose expectation is under the gate is unjudged, and a plane without enough judged days holds its episode. The planes roll up onto the plant's address. | room, or one GA |
+| `deviation`  | A value sits too far under its reference: a room against its setpoint while a gate holds, or a daily yield — the plausible rises of an inverter's counter between hourly closes — against a named `expectation`: `satellite_radiation` (per roof plane and hour: the stored sky brought onto the plane — beam, diffuse light and what the glass reflects, nothing of the beam below a declared `horizon` — × the plane's kWp × its declared `performance_ratio`, capped at its `ac_limit_kw`) or `forecast_solar` (the plant against its forecast). The mean shortfall over the judged days of the trailing `window_days` (at most the 30 days a scheduled run reads) is what is held against `min_shortfall_pct`; a day whose expectation is under the gate is unjudged, and a plane without enough judged days holds its episode. The planes roll up onto the plant's address. | room, or one GA |
 | `volume`     | More than N episodes in seven days, over the engine's own episode stream. Declared last, so the count includes what this run just wrote. | one GA |
 | `external`   | Basalte detects and delivers itself; the engine reads the severity writes back off the bus archive, from a per-fault read cursor, and only records. Nothing is published. | — |
 
@@ -239,7 +243,7 @@ writes `satellite_radiation` with the same credentials. See
 Tracing is on when `MCP_TRACING_ENDPOINT` names the OTLP/HTTP collector
 (`http://host:4318`); `MCP_TRACING_SAMPLING_RATIO` is the agent platform's
 rendered ratio. Each run is one trace, `detect-faults` holds one span per
-fault, `satellite-radiation` one per plane request, and every publish carries its `traceparent` in the NATS headers, so
+fault, and every publish carries its `traceparent` in the NATS headers, so
 lares-agent-trigger continues an episode's explanation in the same trace.
 
 ## Local dev
