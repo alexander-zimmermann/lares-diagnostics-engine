@@ -56,6 +56,14 @@ every fault's references in `fault_references`. Rewritten at the start of
 every detect-faults run, a dry run too; a row no longer declared is
 deleted. The files stay the truth, the engine never reads a copy back.
 
+## Stored expectation
+
+The kWh a fault that judges planes expects of each plane per UTC day, in
+`pv_expected_yield`, for the panel that holds the yield against it. Every
+run of that fault recomputes it over the whole stored satellite series,
+so it follows the site and the references as they are now; a dry run and
+a **back-test** leave it alone.
+
 ## Plane
 
 One roof face of the PV plant with one orientation, keyed by name

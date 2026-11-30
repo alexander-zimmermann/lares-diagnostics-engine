@@ -31,7 +31,10 @@ neither the episodes nor NATS.
 
 Before any fault measures, the run copies what the site file and the fault
 list declare into `pv_planes` and `fault_references` — on a dry run too,
-since the copies say what is declared, not what was found.
+since the copies say what is declared, not what was found. After a fault
+that judges each plane against the satellite's sky has run, what it expects
+of every plane per day goes into `pv_expected_yield`; a dry run leaves
+that table alone.
 """
 
 from __future__ import annotations
@@ -44,8 +47,9 @@ from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 
 from .config import Settings
-from .db_write import write_connection
+from .db_write import read_connection, write_connection
 from .declared_copies import write_declared_copies
+from .expected_yield import judges_planes, write_expected_yield
 from .faults import Fault, FaultList, check_against_site
 from .kinds import kind_for
 from .logging_setup import get_logger
@@ -108,3 +112,7 @@ def _run_fault(settings: Settings, fault: Fault, site: Site, *, dry_run: bool) -
         log.warning("fault_kind_not_implemented", fault=fault.name, kind=str(fault.kind))
         return
     run_subjects(DbStore(settings), NatsPublisher(settings), fault, kind, dry_run=dry_run)
+    if not dry_run and judges_planes(fault):
+        # What the fault expected of each plane, for the panel beside it.
+        with read_connection(settings) as read, write_connection(settings) as write:
+            write_expected_yield(read, write, site, fault)
