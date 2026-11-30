@@ -43,6 +43,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
+from opentelemetry import trace
+
 from . import episode_store, nats_publisher
 from .db_write import read_connection, write_connection
 from .episodes import Episode, EpisodeEvent, EpisodePolicy, fold_observations
@@ -101,12 +103,15 @@ class Store(Protocol):
         fingerprint: str,
         externally_delivered: bool,
         read_through: datetime | None,
+        trace_id: str | None,
     ) -> Sequence[EpisodeEvent]:
         """One plan's row changes, in one transaction; the rows it makes or
         re-makes stamped with the fingerprint of the rule the run measured
         by, and the fault's read cursor moved to `read_through` where the
-        kind reads from one. What comes back are the episode events the
-        write recorded — the new ones, with the ids their rows just got."""
+        kind reads from one. A row this write opens, escalates or ends is
+        stamped with `trace_id`, the trace of the run. What comes back are
+        the episode events the write recorded — the new ones, with the ids
+        their rows just got."""
         ...
 
 
@@ -157,6 +162,7 @@ class DbStore:
         fingerprint: str,
         externally_delivered: bool,
         read_through: datetime | None,
+        trace_id: str | None,
     ) -> Sequence[EpisodeEvent]:
         with write_connection(self.settings) as conn, conn.transaction():
             return episode_store.apply(
@@ -168,6 +174,7 @@ class DbStore:
                 fingerprint=fingerprint,
                 externally_delivered=externally_delivered,
                 read_through=read_through,
+                trace_id=trace_id,
             )
 
 
@@ -192,6 +199,16 @@ class NatsPublisher:
 
     def publish_episode_event(self, event: EpisodeEvent) -> None:
         nats_publisher.publish_episode_event(self.settings, event)
+
+
+def current_trace_id() -> str | None:
+    """The id of the trace this run is part of, as Tempo and the log lines
+    carry it — None outside a sampled span, where no trace was exported to
+    link to."""
+    context = trace.get_current_span().get_span_context()
+    if context.is_valid and context.trace_flags.sampled:
+        return f"{context.trace_id:032x}"
+    return None
 
 
 def declared_fingerprint(fault: Fault) -> str:
@@ -444,6 +461,7 @@ def run_subjects[S, P: SubjectPublish](
         fingerprint=fingerprint,
         externally_delivered=kind.externally_delivered,
         read_through=plan.read_through,
+        trace_id=current_trace_id(),
     )
     publish_episode_events(publisher, fault, recorded)
 
