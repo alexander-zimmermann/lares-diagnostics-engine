@@ -221,3 +221,55 @@ def test_copies_that_cannot_be_written_fail_the_run_and_the_faults_still_run(
     assert ran == ["channel_silence", "appliance_standby"]
     statuses = {s.name: s.status.status_code for s in _children(spans, _root(spans))}
     assert statuses["declared copies"] is StatusCode.ERROR
+
+
+_PLANES_FAULT = """
+faults:
+  - name: pv_underperformance
+    sentence: "Eine Fläche liefert über fünf Tage mehr als 18 % unter der Erwartung."
+    unit: "%"
+    kind: deviation
+    expectation: satellite_radiation
+    parameters:
+      window_days: 5
+      min_window_fraction: 0.8
+      min_shortfall_pct: 18
+      min_expected_kwh: 6
+      judge_after_local_hour: 6
+    references:
+      West:
+        performance_ratio: 0.73
+    target:
+      ga: 15/4/11
+"""
+
+_PLANES_SITE = _SITE.replace("kwp: 6.435", "kwp: 6.435, ac_limit_kw: 3.68")
+
+
+@pytest.mark.parametrize(
+    ("argv", "written"),
+    [
+        (["detect-faults"], ["run", "expected pv_underperformance"]),
+        (["detect-faults", "--dry-run"], ["run"]),
+    ],
+)
+def test_what_a_plane_fault_expected_is_stored_after_its_run_but_not_on_a_dry_run(
+    job_env: pytest.MonkeyPatch, tmp_path: Path, argv: list[str], written: list[str]
+) -> None:
+    (tmp_path / "faults.yaml").write_text(_PLANES_FAULT, encoding="utf-8")
+    (tmp_path / "site.yaml").write_text(_PLANES_SITE, encoding="utf-8")
+    order: list[str] = []
+
+    def run_subjects(*_: Any, **__: Any) -> None:
+        order.append("run")
+
+    def write_expected_yield(_read: Any, _write: Any, _site: Site, fault: Fault) -> None:
+        order.append(f"expected {fault.name}")
+
+    job_env.setattr(detect_faults, "run_subjects", run_subjects)
+    job_env.setattr(detect_faults, "read_connection", _no_database)
+    job_env.setattr(detect_faults, "write_expected_yield", write_expected_yield)
+
+    assert main(argv) == 0
+
+    assert order == written

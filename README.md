@@ -19,7 +19,7 @@ log records and tests use those names.
 TSDB (hourly aggregates, ga_catalog) ─┐
 faults.yaml + site.yaml (lares)       ├─► lares-diagnostics-engine
 api.forecast.solar / api.open-meteo   ┘     │
-                                            ├─► TSDB (mcp_forecasts, satellite_radiation, episodes, declared copies)
+                                            ├─► TSDB (mcp_forecasts, satellite_radiation, episodes, declared copies, pv_expected_yield)
                                             ▼
                              NATS (forecast.pv.*, energy.pv.*, fault.*)
                                             │
@@ -56,6 +56,11 @@ Before any fault measures, every `detect-faults` run (a dry run too)
 copies what the files declare into the database, so a panel can join on
 it: the site's planes into `pv_planes`, every fault's references into
 `fault_references`. Rows that are no longer declared are deleted.
+
+A fault that judges each plane against the satellite's sky also stores
+what it expects: after its run (not a dry run) `pv_expected_yield` holds
+the expected kWh per plane and UTC day, recomputed over the whole stored
+series, so the table always follows the files as they are now.
 
 `satellite-radiation` pulls from its newest stored hour minus three days
 up to yesterday, so a run that was missed is made up by the next one; an
@@ -240,7 +245,7 @@ why, and what the single-pass window does and does not promise.
 All `MCP_*` env vars (kept for compatibility with the existing
 SealedSecret + Kyverno-clone topology shared with lares-mcp-bridge). Every
 job reads the site file at `MCP_SITE_FILE`; `detect-faults` additionally
-needs the write credentials (`MCP_DB_WRITE_*`: episodes, `fault_cursors` and the declared copies),
+needs the write credentials (`MCP_DB_WRITE_*`: episodes, `fault_cursors`, the declared copies and `pv_expected_yield`),
 `MCP_FAULTS_FILE` and a NATS identity for `fault.*`; `satellite-radiation`
 writes `satellite_radiation` with the same credentials. See
 [config.py](src/lares_diagnostics_engine/config.py) for the full list.
@@ -276,7 +281,7 @@ Traces are read off an in-memory exporter: one root per CLI run with a span
 per fault (`test_subcommands`), `traceparent` on every publish
 (`test_nats_publisher`), and the run's trace id handed to the store
 (`test_runner`) and stamped on the rows that run changed
-(`test_episode_store`). The declared copies are read off a recording connection
-(`test_declared_copies`).
+(`test_episode_store`). The declared copies and the stored expectation are
+read off a recording connection (`test_declared_copies`, `test_expected_yield`).
 Delivery is not tested here — the writer rules are tested in the bridge
 repo.
