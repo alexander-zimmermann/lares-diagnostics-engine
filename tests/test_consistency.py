@@ -52,7 +52,7 @@ _OG = (*_GEBAEUDE, "Obergeschoss (OG)")
 _BUERO = (*_EG, "Büro (E3)")
 _WOHNZIMMER = (*_EG, "Wohnzimmer (E4)")
 _FLUR_OG = (*_OG, "Flur (O1)")
-_GARTEN = ("Anwesen", "Garten")
+_GARTENANLAGE = ("Anwesen", "Gartenanlage")
 
 _ROLES = SummaryRoles(
     summary="Allgemein.%.Beleuchtung-Status", members="Beleuchtung.%.Ein/Aus-Status"
@@ -60,7 +60,9 @@ _ROLES = SummaryRoles(
 
 _HOUSE_STATUS = PlacedChannel("0/0/183", "Allgemein.Zentral.Gebäude.Beleuchtung-Status", _GEBAEUDE)
 _EG_STATUS = PlacedChannel("0/0/113", "Allgemein.Zentral.EG.Beleuchtung-Status", _EG)
-_GARDEN_STATUS = PlacedChannel("0/0/203", "Allgemein.Zentral.Garten.Beleuchtung-Status", _GARTEN)
+_GARDEN_STATUS = PlacedChannel(
+    "0/0/203", "Allgemein.Zentral.Gartenanlage.Beleuchtung-Status", _GARTENANLAGE
+)
 _BUERO_STATUS = PlacedChannel("0/2/43", "Allgemein.EG.Büro.Beleuchtung-Status", _BUERO)
 _SPOTS = PlacedChannel("3/2/62", "Beleuchtung.Gebäude.EG.Büro.Spots.Ein/Aus-Status", _BUERO)
 _STRIPE = PlacedChannel("3/2/72", "Beleuchtung.Gebäude.EG.Büro.Stripe.Ein/Aus-Status", _BUERO)
@@ -333,7 +335,9 @@ class TestMeasure:
         )
         assert set(measured.states) == {"0/2/43"}
         assert measured.dataless == frozenset()
-        assert measured.record["unmeasured"] == ["Allgemein.Zentral.Garten.Beleuchtung-Status"]
+        assert measured.record["unmeasured"] == [
+            "Allgemein.Zentral.Gartenanlage.Beleuchtung-Status"
+        ]
 
 
 # --- delivery -----------------------------------------------------------------
