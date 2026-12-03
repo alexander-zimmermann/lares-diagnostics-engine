@@ -26,6 +26,7 @@ pv:
       kwp: 6.435
       ac_limit_kw: 3.68
     East:
+      catalog_name: Ost
       inverter_id: 2
       inverter_serial: SN-2
       tilt: 17
@@ -145,6 +146,7 @@ def test_every_plane_of_the_site_is_upserted(tmp_path: Path) -> None:
     assert db.upserts["pv_planes"] == [
         {
             "plane": "West",
+            "catalog_name": "West",
             "inverter_id": 1,
             "inverter_serial": "SN-1",
             "tilt": 17,
@@ -153,6 +155,7 @@ def test_every_plane_of_the_site_is_upserted(tmp_path: Path) -> None:
         },
         {
             "plane": "East",
+            "catalog_name": "Ost",
             "inverter_id": 2,
             "inverter_serial": "SN-2",
             "tilt": 17,
