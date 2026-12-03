@@ -488,7 +488,12 @@ def plan(
     of a module the aggregate no longer lists, or of one on an inverter
     the site does not declare, cannot be put on a plane, so it is left as
     it stands: neither closed nor published, never guessed onto an
-    address."""
+    address.
+
+    Where a row was last delivered is not stored, so a module rewired to
+    the other plane while its episode is open is reconciled on its new
+    plane only: the old plane's address keeps its tier until that plane
+    publishes again for a module of its own."""
     rule = YieldRule.of(fault)
     planes = {
         subject: state.plane
