@@ -18,8 +18,20 @@ location: {latitude: 50.626, longitude: 6.024}
 timezone: Europe/Berlin
 pv:
   planes:
-    West: {inverter_id: 1, tilt: 17, azimuth: 129, kwp: 6.435, ac_limit_kw: 3.68}
-    Ost: {inverter_id: 2, tilt: 17, azimuth: -51, kwp: 6.175, ac_limit_kw: 4.0}
+    West:
+      inverter_id: 1
+      inverter_serial: SN-1
+      tilt: 17
+      azimuth: 129
+      kwp: 6.435
+      ac_limit_kw: 3.68
+    Ost:
+      inverter_id: 2
+      inverter_serial: SN-2
+      tilt: 17
+      azimuth: -51
+      kwp: 6.175
+      ac_limit_kw: 4.0
 """
 
 _FAULTS = """
@@ -131,8 +143,22 @@ def test_every_plane_of_the_site_is_upserted(tmp_path: Path) -> None:
     db = _write(tmp_path)
 
     assert db.upserts["pv_planes"] == [
-        {"plane": "West", "inverter_id": 1, "tilt": 17, "azimuth": 129, "kwp": 6.435},
-        {"plane": "Ost", "inverter_id": 2, "tilt": 17, "azimuth": -51, "kwp": 6.175},
+        {
+            "plane": "West",
+            "inverter_id": 1,
+            "inverter_serial": "SN-1",
+            "tilt": 17,
+            "azimuth": 129,
+            "kwp": 6.435,
+        },
+        {
+            "plane": "Ost",
+            "inverter_id": 2,
+            "inverter_serial": "SN-2",
+            "tilt": 17,
+            "azimuth": -51,
+            "kwp": 6.175,
+        },
     ]
 
 

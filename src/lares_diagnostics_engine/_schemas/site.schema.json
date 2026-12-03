@@ -43,6 +43,10 @@
       "type": "object",
       "properties": {
         "inverter_id": { "type": "integer", "minimum": 1 },
+        "inverter_serial": {
+          "$comment": "The inverter's serial number as the SolarEdge portal reports it: what ties a module to the plane it lies on.",
+          "type": "string", "minLength": 1
+        },
         "tilt":        { "type": "number", "minimum": 0, "maximum": 90 },
         "azimuth":     {
           "$comment": "Open-Meteo convention, the one forecast.solar uses too: 0 south, negative east, positive west.",
@@ -60,7 +64,7 @@
           "items": { "$ref": "#/$defs/horizonSector" }
         }
       },
-      "required": ["inverter_id", "tilt", "azimuth", "kwp"],
+      "required": ["inverter_id", "inverter_serial", "tilt", "azimuth", "kwp"],
       "additionalProperties": false
     },
     "horizonSector": {

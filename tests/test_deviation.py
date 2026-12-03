@@ -566,8 +566,8 @@ class TestCreditRises:
 # The two planes as the site file declares them: the bound per inverter
 # is the plane's kWp, as Wh per hour.
 _PLANES = (
-    Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),
-    Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.175),
+    Plane(key="West", inverter_id=1, inverter_serial="SN-1", tilt=17.0, azimuth=129.0, kwp=6.435),
+    Plane(key="Ost", inverter_id=2, inverter_serial="SN-2", tilt=17.0, azimuth=-51.0, kwp=6.175),
 )
 
 
@@ -682,7 +682,7 @@ class TestJudgedDays:
         actual = {_day(0): 30.0, _day(1): 5.0, _day(2): 40.0}
         expected = {_day(0): 40.0, _day(1): 1.0, _day(3): 40.0}
         judged = judged_days(
-            actual, expected, min_expected_kwh=3.0, frontier=_day(3)
+            actual, expected, min_expected=3.0, frontier=_day(3)
         )
         # Day 1 expected too little to score, day 2 has no forecast and day 3
         # no production.
@@ -691,19 +691,19 @@ class TestJudgedDays:
     def test_a_day_past_the_frontier_is_not_judged_yet(self) -> None:
         actual = {_day(0): 30.0, _day(1): 10.0}
         expected = {_day(0): 40.0, _day(1): 40.0}
-        judged = judged_days(actual, expected, min_expected_kwh=3.0, frontier=_day(0))
+        judged = judged_days(actual, expected, min_expected=3.0, frontier=_day(0))
         assert [d.day for d in judged] == [_day(0)]
 
     def test_the_shortfall_is_a_percentage_of_the_expectation(self) -> None:
         [day] = judged_days(
-            {_day(0): 26.0}, {_day(0): 40.0}, min_expected_kwh=3.0, frontier=_day(0)
+            {_day(0): 26.0}, {_day(0): 40.0}, min_expected=3.0, frontier=_day(0)
         )
         assert day.shortfall_pct == 35.0
 
 
 # The rule the fault declares: the five-day rule of the satellite reference.
 _RULE = YieldRule(
-    min_shortfall_pct=15.0, window_days=5, min_window_fraction=0.8, min_expected_kwh=7.5
+    min_shortfall_pct=15.0, window_days=5, min_window_fraction=0.8, min_expected=7.5
 )
 
 _ENTRY = {
@@ -729,9 +729,7 @@ _FAULT = parse_entry(_ENTRY)
 
 def _plane(key: str, expected: dict[datetime, float]) -> Expected:
     """One plane as the satellite expectation states it."""
-    return Expected(
-        subject=key.lower(), plane=key, inverter_ids=(1 if key == "West" else 2,), kwh=expected
-    )
+    return Expected(subject=key.lower(), plane=key, by_day=expected)
 
 
 def _kwh(days: dict[int, float]) -> dict[datetime, float]:
@@ -809,7 +807,7 @@ class TestAPlaneShortForAWeek:
         state = west.state
         assert (state.subject, state.plane) == ("west", "West")
         assert state.day == _day(9)
-        assert (state.actual_kwh, state.expected_kwh) == (15.0, 30.0)
+        assert (state.actual, state.expected) == (15.0, 30.0)
         assert state.shortfall_pct == pytest.approx(50.0)
         assert state.mean_shortfall_pct == pytest.approx(50.0)
         assert state.short_since == _day(6)
@@ -866,7 +864,7 @@ class TestADayUnderTheGate:
 def _yield_days(shortfalls: dict[int, float]) -> list[YieldDay]:
     """Judged days by offset, each this many percent under an expected 30 kWh."""
     return [
-        YieldDay(day=_day(n), actual_kwh=30.0 * (1 - pct / 100.0), expected_kwh=30.0)
+        YieldDay(day=_day(n), actual=30.0 * (1 - pct / 100.0), expected=30.0)
         for n, pct in sorted(shortfalls.items())
     ]
 
@@ -1064,7 +1062,15 @@ class TestTheNewestDayBothSidesKnow:
 # The house the plane computation's reference values were taken at, and the
 # west plane with the inverter that caps it.
 _HOUSE = Location(latitude=50.6, longitude=6.0)
-_WEST = Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435, ac_limit_kw=3.68)
+_WEST = Plane(
+    key="West",
+    inverter_id=1,
+    inverter_serial="SN-1",
+    tilt=17.0,
+    azimuth=129.0,
+    kwp=6.435,
+    ac_limit_kw=3.68,
+)
 _SOLSTICE = datetime(2026, 6, 20, tzinfo=UTC)
 _DARK = Sky(ghi=0.0, dni=0.0, dhi=0.0)
 # The hour to 12:00 UTC under a clear sky: 710.2 W/m² reach the west
@@ -1099,12 +1105,25 @@ class TestSatelliteExpectation:
         assert _west_expected(hours) == {_SOLSTICE: 3.68}
         # Under a larger inverter the same hour is expected whole.
         larger = Plane(
-            key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435, ac_limit_kw=6.0
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+            ac_limit_kw=6.0,
         )
         assert _west_expected(hours, larger)[_SOLSTICE] > 4.9
 
     def test_a_plane_without_its_inverters_limit_is_not_expected_anything(self) -> None:
-        unlimited = Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435)
+        unlimited = Plane(
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+        )
         with pytest.raises(ValueError, match="West.*ac_limit_kw"):
             _west_expected(_sky_day(_SOLSTICE, {12: _CLEAR_NOON}), unlimited)
 

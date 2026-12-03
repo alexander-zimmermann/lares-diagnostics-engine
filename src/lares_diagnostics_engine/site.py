@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .declared import SCHEMAS, load_declared
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
 _SCHEMA_PATH = SCHEMAS / "site.schema.json"
@@ -50,7 +50,9 @@ class HorizonSector:
 
 @dataclass(frozen=True, slots=True)
 class Plane:
-    """One roof plane: the inverter it feeds, its orientation in the
+    """One roof plane: the inverter it feeds — by its modbus id, which
+    keys its counters, and by its serial as the portal reports it, which
+    is how a module names the plane it lies on — its orientation in the
     Open-Meteo convention (0 south, negative east, positive west) and its
     rated peak power in kWp — the most the plane can physically make in an
     hour, which is what a counter rise is bounded by. `ac_limit_kw` is the
@@ -59,6 +61,7 @@ class Plane:
 
     key: str
     inverter_id: int
+    inverter_serial: str
     tilt: float
     azimuth: float
     kwp: float
@@ -98,6 +101,7 @@ class Site:
             Plane(
                 key=key,
                 inverter_id=raw["inverter_id"],
+                inverter_serial=raw["inverter_serial"],
                 tilt=raw["tilt"],
                 azimuth=raw["azimuth"],
                 kwp=raw["kwp"],
@@ -114,16 +118,11 @@ class Site:
                         f"{path}: pv.planes.{plane.key}.horizon: the sector from "
                         f"{sector.azimuth_from:g} to {sector.azimuth_to:g} runs backwards"
                     )
-        by_inverter: dict[int, Plane] = {}
-        for plane in planes:
-            # A counter belongs to one inverter; two planes claiming it
-            # would count the same rises twice.
-            if (other := by_inverter.get(plane.inverter_id)) is not None:
-                raise ValueError(
-                    f"{path}: pv.planes: inverter {plane.inverter_id} is claimed by both "
-                    f"{other.key!r} and {plane.key!r}"
-                )
-            by_inverter[plane.inverter_id] = plane
+        # A counter belongs to one inverter, and a module names its plane by
+        # the inverter's serial: two planes claiming either would count the
+        # same rises twice, or put one inverter's modules on both.
+        _claimed_once(path, planes, "inverter", lambda plane: plane.inverter_id)
+        _claimed_once(path, planes, "inverter serial", lambda plane: plane.inverter_serial)
         return cls(
             location=Location(
                 latitude=data["location"]["latitude"],
@@ -138,3 +137,17 @@ class Site:
                 }
             ),
         )
+
+
+def _claimed_once(
+    path: Path, planes: tuple[Plane, ...], what: str, of: Callable[[Plane], object]
+) -> None:
+    """That no two planes claim the same inverter by `of`."""
+    claimed: dict[object, Plane] = {}
+    for plane in planes:
+        if (other := claimed.get(of(plane))) is not None:
+            raise ValueError(
+                f"{path}: pv.planes: {what} {of(plane)} is claimed by both "
+                f"{other.key!r} and {plane.key!r}"
+            )
+        claimed[of(plane)] = plane

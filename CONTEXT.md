@@ -28,8 +28,9 @@ fault with one line.
 
 What the house is, declared in `site.yaml` beside the fault list: where
 it stands, its timezone, its PV **planes** — each keyed by name
-(`West`, `Ost`) with the inverter it feeds, its orientation and its peak
-power in kWp — and its **rooms**, each keyed as its catalog names carry
+(`West`, `Ost`) with the inverter it feeds, by its modbus id and by the
+serial the portal reports it under, its orientation and its peak power
+in kWp — and its **rooms**, each keyed as its catalog names carry
 it (`EG.Flur`) with the channel its temperature is read from. The fault
 list says what counts as wrong; the site says what is there, so a fact
 about the plant is never a fault parameter
@@ -39,7 +40,9 @@ at each hourly **close** is walked step by step, a **rise** of at most
 the plane's kWp times the hours the step spans is credited to the day,
 and a **drop** (the counter re-based) or a rise past that **bound** (a
 bogus reading) is declined — the run record counts the declined steps
-per inverter as `ignored_steps`. The forecast jobs read the location,
+per inverter as `ignored_steps`. The module shape reads off it which
+plane a module lies on: the plane whose inverter serial the module
+reports. The forecast jobs read the location,
 the planes' orientation and the timezone off it as well, and a room's
 deviation the channel the room is read on: the fault names the room and
 the gap it allows, never the sensor. Every room a fault names is held
@@ -76,7 +79,16 @@ _Avoid_: roof, string, array, inverter.
 
 One panel with its optimizer, identified by the optimizer's serial number
 and named as the SolarEdge portal names it. A module is judged only
-against the median module of its own plane.
+against the median module of its own plane, on the site's local days —
+the portal's Wh-today resets at local midnight.
+
+A module that was replaced is **retired**: its plane reported a whole
+window of days without it, and a module with a serial of its own first
+reported on the plane after its last day — its successor, a new module.
+Nothing will ever be measured of the old one again, so its episode ends
+instead of being held as dataless. A module that only fell silent, with
+nobody taking its place, is held: a dead optimizer may stop reporting at
+all.
 
 _Avoid_: panel, optimizer.
 
@@ -142,7 +154,8 @@ How a fault is measured. Every fault has exactly one:
   daily yield against a model named in the entry — its declared
   **expectation**, swappable there without touching the comparison. The
   expectation says whom it expects something of: each plane against its
-  satellite reference, or the plant against its forecast. What is held
+  satellite reference, the plant against its forecast, or each module
+  against the median module of its plane. What is held
   against the declared shortfall is the **level** — the mean shortfall
   over the judged days of a trailing window of days;
 - **volume** — more than N incidents in a week, measured over the engine's
@@ -261,7 +274,8 @@ under the current rule is a silence sliding out of view and stays open.
 
 The "now" a run is measured against: the newest bucket of the aggregate it
 reads, not the wall clock — for a kind that measures whole days, the newest
-*complete* one, held back further where the fault declares a local hour
+*complete* one (a UTC day for a plane, a local day for a module), held back
+further where the fault declares a local hour
 (`judge_after_local_hour`): yesterday is then judged only once the
 aggregate's clock, read in the site's timezone, has passed that hour, so
 the verdict reaches the house in the morning rather than at the first run
@@ -289,12 +303,13 @@ How a verdict leaves the engine: one publish per moved subject on
 knx-nats-bridge writer rules route to a KNX group address, where Basalte
 owns the text. The subject shape is pinned by those writer rules. A fault
 declares its **target** — one address, one per main group, one per device,
-one per room — and the kind's declaration says which form it expects. A
-per-device or per-room target may carry a **name template**, the target
-address's catalog name with `{entity}` for the entity as the fault's own
-map names it; the engine only validates it, the lares generator renders it
-into the writer rules. The **entity slug** is the subject's last token —
-`2/1/27` to `2-1-27`, `EG.Flur` to `eg-flur` — exported at the package root
+one per room, one per plane — and the kind's declaration says which form it
+expects. A per-device, per-room or per-plane target may carry a **name
+template**, the target address's catalog name with `{entity}` for the
+entity as the fault's own map names it, or as the site keys the plane; the
+engine only validates it, the lares generator renders it into the writer
+rules. The **entity slug** is the subject's last token — `2/1/27` to
+`2-1-27`, `EG.Flur` to `eg-flur`, `West` to `west` — exported at the package root
 so those rules are generated with the very function that publishes. The
 two channel-scoped kinds, silence and constancy, share the per-main-group
 form but not the addresses behind it — one per fault per group, because two

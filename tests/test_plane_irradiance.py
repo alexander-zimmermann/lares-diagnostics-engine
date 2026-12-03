@@ -25,8 +25,15 @@ from lares_diagnostics_engine.plane_irradiance import (
 from lares_diagnostics_engine.site import HorizonSector, Location, Plane
 
 _HOUSE = Location(latitude=50.6, longitude=6.0)
-_WEST = Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435)
-_OST = Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.175)
+_WEST = Plane(
+    key="West",
+    inverter_id=1,
+    inverter_serial="SN-1",
+    tilt=17.0,
+    azimuth=129.0,
+    kwp=6.435,
+)
+_OST = Plane(key="Ost", inverter_id=2, inverter_serial="SN-2", tilt=17.0, azimuth=-51.0, kwp=6.175)
 
 
 def _hour(stamp: str) -> datetime:
@@ -110,7 +117,13 @@ def test_a_sun_below_the_declared_horizon_leaves_the_diffuse_light() -> None:
     def west(elevation: float, azimuth_from: float = 40.0) -> Plane:
         sector = HorizonSector(azimuth_from=azimuth_from, azimuth_to=120.0, elevation=elevation)
         return Plane(
-            key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435, horizon=(sector,)
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+            horizon=(sector,),
         )
 
     assert effective_irradiance(west(25.0), _HOUSE, hour, sky) == pytest.approx(55.189, rel=5e-4)

@@ -18,7 +18,9 @@ address, through the same group rule. Both deviation shapes measure what
 the site declares: a room on the channel the site names for it, and —
 where the fault names an expectation — a whole day's yield against the
 kWh its named model expected, in days rather than hours, per plane where
-the model knows the planes apart and rolled up onto the plant's address.
+the model knows the planes apart and rolled up onto the plant's address —
+or each module against the median module of its plane, rolled up onto its
+plane's address.
 The volume watchdog runs over the engine's own episode stream.
 External faults run the loop the other way round: Basalte detects, writes
 the severity itself and delivers itself; the engine reads those writes
@@ -38,10 +40,11 @@ from . import (
     drift,
     duration,
     external,
+    plane_median,
     silence,
     volume,
 )
-from .faults import DriftSignal, MeasurementKind
+from .faults import DeviationExpectation, DriftSignal, MeasurementKind
 from .runner import Kind
 
 if TYPE_CHECKING:
@@ -150,6 +153,28 @@ def _room_deviation(site: Site) -> Kind[Any, Any]:
     )
 
 
+def _module_yield(fault: Fault, site: Site) -> Kind[Any, Any]:
+    """The daily yield per module: each against the median module of its
+    own plane, on the site's local days, rolled up onto one address per
+    plane. Its window, its fold and its gate are the plane shape's; what
+    differs is where both numbers come from — the portal's module
+    aggregate — and where the verdict goes.
+    """
+    return Kind(
+        event="module_yield_run",
+        delivery="per_plane",
+        frontier=partial(plane_median.frontier, fault=fault, site=site),
+        measure=partial(plane_median.measure, site=site),
+        # An episode ends on a measured recovery, or once the module is
+        # retired — never on unjudged days.
+        fold=deviation.fold_yield,
+        plan=partial(plane_median.plan, fault=fault),
+        payload=plane_median.payload,
+        policy=deviation.YIELD_POLICY,
+        history=plane_median.HISTORY,
+    )
+
+
 def _daily_yield(fault: Fault, site: Site) -> Kind[Any, Any]:
     """The deviation kind's other shape: a fault that names an expectation
     measures a whole day's yield against it, in daily buckets — per plane
@@ -245,6 +270,8 @@ def kind_for(fault: Fault, site: Site | None) -> Kind[Any, Any] | None:
                     f"fault {fault.name}: measured against {fault.expectation} it is the "
                     f"plant's daily yield — that shape needs the site the plant stands on"
                 )
+            if fault.expectation is DeviationExpectation.PLANE_MEDIAN:
+                return _module_yield(fault, site)
             return _daily_yield(fault, site)
         if site is None:
             raise ValueError(

@@ -22,7 +22,7 @@
         "unit":       { "type": "string", "minLength": 1 },
         "kind":       { "enum": ["drift", "duration", "deviation", "silence", "constancy", "consistency", "external", "volume"] },
         "signal":     { "enum": ["standby", "duty_cycle", "recovery", "unexplained_rain"] },
-        "expectation": { "enum": ["forecast_solar", "satellite_radiation"] },
+        "expectation": { "enum": ["forecast_solar", "satellite_radiation", "plane_median"] },
         "parameters": {
           "type": "object",
           "minProperties": 1,
@@ -230,6 +230,7 @@
                   "min_window_fraction": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
                   "min_shortfall_pct": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
                   "min_expected_kwh":  { "type": "number", "exclusiveMinimum": 0 },
+                  "min_expected_wh":   { "type": "number", "exclusiveMinimum": 0 },
                   "judge_after_local_hour": { "type": "number", "minimum": 0, "exclusiveMaximum": 24 }
                 }
               }
@@ -375,13 +376,14 @@
       "additionalProperties": false
     },
     "target": {
-      "$comment": "Exactly one form. `name` is the target's catalog-name template, `{entity}` standing for the entity as the fault's device or room map names it; the loader pins it to per_device and per_room and requires the placeholder.",
+      "$comment": "Exactly one form. `name` is the target's catalog-name template, `{entity}` standing for the entity as the fault's device or room map names it, or as the site keys the plane; the loader pins it to per_device, per_room and per_plane and requires the placeholder.",
       "type": "object",
       "properties": {
         "ga":             { "type": "string", "pattern": "^[0-9]+/[0-9]+/[0-9]+$" },
         "per_main_group": { "const": true },
         "per_device":     { "const": true },
         "per_room":       { "const": true },
+        "per_plane":      { "const": true },
         "name":           { "type": "string", "minLength": 1 }
       },
       "additionalProperties": false,
@@ -389,7 +391,8 @@
         { "required": ["ga"] },
         { "required": ["per_main_group"] },
         { "required": ["per_device"] },
-        { "required": ["per_room"] }
+        { "required": ["per_room"] },
+        { "required": ["per_plane"] }
       ]
     },
     "dormant": {

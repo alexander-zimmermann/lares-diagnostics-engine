@@ -529,7 +529,16 @@ _DEVIATION_ENTRY = {
 _ROOM_SITE = Site(
     location=Location(latitude=50.62598, longitude=6.02435),
     timezone="Europe/Berlin",
-    planes=(Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),),
+    planes=(
+        Plane(
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+        ),
+    ),
     rooms={"OG.Flur": Room(key="OG.Flur", temperature=_ROOM_TEMP["name"])},
 )
 
@@ -641,7 +650,16 @@ def test_a_volume_candidate_counts_the_engines_own_episode_stream() -> None:
 _SITE = Site(
     location=Location(latitude=50.62598, longitude=6.02435),
     timezone="Europe/Berlin",
-    planes=(Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),),
+    planes=(
+        Plane(
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+        ),
+    ),
 )
 
 _YIELD_ENTRY = {
@@ -698,8 +716,24 @@ _PV_SITE = Site(
     location=Location(latitude=50.62598, longitude=6.02435),
     timezone="Europe/Berlin",
     planes=(
-        Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.0, ac_limit_kw=4.0),
-        Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.0, ac_limit_kw=4.0),
+        Plane(
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.0,
+            ac_limit_kw=4.0,
+        ),
+        Plane(
+            key="Ost",
+            inverter_id=2,
+            inverter_serial="SN-2",
+            tilt=17.0,
+            azimuth=-51.0,
+            kwp=6.0,
+            ac_limit_kw=4.0,
+        ),
     ),
 )
 

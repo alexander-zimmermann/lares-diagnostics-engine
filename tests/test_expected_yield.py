@@ -22,8 +22,20 @@ location: {latitude: 50.626, longitude: 6.024}
 timezone: Europe/Berlin
 pv:
   planes:
-    West: {inverter_id: 1, tilt: 17, azimuth: 129, kwp: 6.435, ac_limit_kw: 3.68}
-    Ost: {inverter_id: 2, tilt: 17, azimuth: -51, kwp: 6.175, ac_limit_kw: 4.0}
+    West:
+      inverter_id: 1
+      inverter_serial: SN-1
+      tilt: 17
+      azimuth: 129
+      kwp: 6.435
+      ac_limit_kw: 3.68
+    Ost:
+      inverter_id: 2
+      inverter_serial: SN-2
+      tilt: 17
+      azimuth: -51
+      kwp: 6.175
+      ac_limit_kw: 4.0
 """
 
 _FAULTS = """
@@ -170,7 +182,7 @@ def test_the_stored_expectation_is_the_one_the_fault_judges_by(
     )
     assert db.upserted is not None
     assert {row["plane"]: row["expected_kwh"] for row in db.upserted} == {
-        expected.plane: expected.kwh[_JUNE_20] for expected in judged
+        expected.plane: expected.by_day[_JUNE_20] for expected in judged
     }
 
 

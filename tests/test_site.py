@@ -21,7 +21,8 @@ from lares_diagnostics_engine.site import (
 )
 
 # The shape the lares site file uses: the two roof planes with the inverter
-# each of them feeds, in the Open-Meteo azimuth convention.
+# each of them feeds — its modbus id and its serial as the portal reports
+# it — in the Open-Meteo azimuth convention.
 _VALID = """
 location:
   latitude: 50.62598
@@ -31,11 +32,13 @@ pv:
   planes:
     West:
       inverter_id: 1
+      inverter_serial: 7E0A1B2C-11
       tilt: 17
       azimuth: 129
       kwp: 6.435
     Ost:
       inverter_id: 2
+      inverter_serial: 7E0A1B2C-22
       tilt: 17
       azimuth: -51
       kwp: 6.175
@@ -53,8 +56,22 @@ def test_loads_valid_file(tmp_path: Path) -> None:
     assert site.location == Location(latitude=50.62598, longitude=6.02435)
     assert site.timezone == "Europe/Berlin"
     assert site.planes == (
-        Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),
-        Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.175),
+        Plane(
+            key="West",
+            inverter_id=1,
+            inverter_serial="7E0A1B2C-11",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+        ),
+        Plane(
+            key="Ost",
+            inverter_id=2,
+            inverter_serial="7E0A1B2C-22",
+            tilt=17.0,
+            azimuth=-51.0,
+            kwp=6.175,
+        ),
     )
 
 
@@ -93,6 +110,24 @@ def test_two_planes_on_one_inverter_rejected(tmp_path: Path) -> None:
     # the same rises twice.
     path = _write(tmp_path, _VALID.replace("inverter_id: 2", "inverter_id: 1"))
     with pytest.raises(ValueError, match=r"inverter 1.*West.*Ost"):
+        Site.load(path)
+
+
+def test_a_plane_without_its_inverters_serial_names_the_plane_and_the_field(
+    tmp_path: Path,
+) -> None:
+    # The serial is what ties a module to its plane: without it the plane's
+    # modules could not be found.
+    path = _write(tmp_path, _VALID.replace("      inverter_serial: 7E0A1B2C-22\n", ""))
+    with pytest.raises(ValueError, match=r"pv\.planes\.Ost.*inverter_serial"):
+        Site.load(path)
+
+
+def test_two_planes_on_one_serial_rejected(tmp_path: Path) -> None:
+    # One inverter's modules would be compared with the median of both
+    # planes' modules at once.
+    path = _write(tmp_path, _VALID.replace("7E0A1B2C-22", "7E0A1B2C-11"))
+    with pytest.raises(ValueError, match=r"7E0A1B2C-11.*West.*Ost"):
         Site.load(path)
 
 
