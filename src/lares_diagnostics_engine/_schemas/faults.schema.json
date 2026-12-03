@@ -376,7 +376,7 @@
       "additionalProperties": false
     },
     "target": {
-      "$comment": "Exactly one form. `name` is the target's catalog-name template, `{entity}` standing for the entity as the fault's device or room map names it, or as the site keys the plane; the loader pins it to per_device, per_room and per_plane and requires the placeholder.",
+      "$comment": "Exactly one form. `name` is the target's catalog-name template, `{entity}` standing for the entity as the fault's device or room map names it, or for the plane's catalog name; the loader pins it to per_device, per_room and per_plane and requires the placeholder.",
       "type": "object",
       "properties": {
         "ga":             { "type": "string", "pattern": "^[0-9]+/[0-9]+/[0-9]+$" },

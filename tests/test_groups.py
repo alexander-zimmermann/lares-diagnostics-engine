@@ -121,35 +121,35 @@ class TestWhenAGroupPublishes:
         # The maximum stays, but a payload naming only the west would now
         # be naming the wrong set.
         plan = _plan(
-            [_episode("west", 2), _episode("ost", 2)], [OpenEpisodeRow(1, "west", 2)]
+            [_episode("west", 2), _episode("east", 2)], [OpenEpisodeRow(1, "west", 2)]
         )
         (publish,) = plan.publishes
         assert publish.severity == 2
-        assert {m.member for m in publish.members} == {"west", "ost"}
+        assert {m.member for m in publish.members} == {"west", "east"}
 
     def test_nothing_moved_publishes_nothing(self) -> None:
         plan = _plan(
-            [_episode("west", 2), _episode("ost", 1)],
-            [OpenEpisodeRow(1, "west", 2), OpenEpisodeRow(2, "ost", 1)],
+            [_episode("west", 2), _episode("east", 1)],
+            [OpenEpisodeRow(1, "west", 2), OpenEpisodeRow(2, "east", 1)],
         )
         assert plan.publishes == ()
 
     def test_a_member_moving_below_the_maximum_publishes_nothing(self) -> None:
         plan = _plan(
-            [_episode("west", 3), _episode("ost", 2)],
-            [OpenEpisodeRow(1, "west", 3), OpenEpisodeRow(2, "ost", 1)],
+            [_episode("west", 3), _episode("east", 2)],
+            [OpenEpisodeRow(1, "west", 3), OpenEpisodeRow(2, "east", 1)],
         )
         assert plan.publishes == ()
 
     def test_only_the_group_that_changed_publishes(self) -> None:
         plan = _plan(
-            [_episode("west-1", 1), _episode("ost-1", 2)],
-            [OpenEpisodeRow(1, "west-1", 1), OpenEpisodeRow(2, "ost-1", 1)],
+            [_episode("west-1", 1), _episode("east-1", 2)],
+            [OpenEpisodeRow(1, "west-1", 1), OpenEpisodeRow(2, "east-1", 1)],
             group_of=_half,
         )
         (publish,) = plan.publishes
-        assert (publish.group, publish.severity) == ("ost", 2)
-        assert [m.member for m in publish.members] == ["ost-1"]
+        assert (publish.group, publish.severity) == ("east", 2)
+        assert [m.member for m in publish.members] == ["east-1"]
 
 
 class TestMemberOrder:
@@ -173,12 +173,12 @@ class TestMemberOrder:
 class TestClosingAndHolding:
     def test_a_closing_member_drops_the_group_to_the_next_one(self) -> None:
         plan = _plan(
-            [_episode("west", 3, ended=True), _episode("ost", 1)],
-            [OpenEpisodeRow(1, "west", 3), OpenEpisodeRow(2, "ost", 1)],
+            [_episode("west", 3, ended=True), _episode("east", 1)],
+            [OpenEpisodeRow(1, "west", 3), OpenEpisodeRow(2, "east", 1)],
         )
         (publish,) = plan.publishes
         assert publish.severity == 1
-        assert [m.member for m in publish.members] == ["ost"]
+        assert [m.member for m in publish.members] == ["east"]
 
     def test_the_last_member_closing_clears_the_group(self) -> None:
         plan = _plan([_episode("west", 2, ended=True)], [OpenEpisodeRow(1, "west", 2)])
@@ -194,8 +194,8 @@ class TestClosingAndHolding:
         # No episode computed for the west, and nobody could measure it:
         # its row stays open and still carries the group.
         plan = _plan(
-            [_episode("ost", 1)],
-            [OpenEpisodeRow(1, "west", 2), OpenEpisodeRow(2, "ost", 1)],
+            [_episode("east", 1)],
+            [OpenEpisodeRow(1, "west", 2), OpenEpisodeRow(2, "east", 1)],
             dataless=frozenset({"west"}),
         )
         assert plan.publishes == ()
@@ -204,7 +204,7 @@ class TestClosingAndHolding:
 
     def test_a_dataless_member_is_still_named_when_the_set_changes(self) -> None:
         plan = _plan(
-            [_episode("ost", 1)],
+            [_episode("east", 1)],
             [OpenEpisodeRow(1, "west", 2)],
             dataless=frozenset({"west"}),
         )
@@ -212,7 +212,7 @@ class TestClosingAndHolding:
         assert publish.severity == 2
         assert [(m.member, m.severity, m.magnitude) for m in publish.members] == [
             ("west", 2, None),
-            ("ost", 1, None),
+            ("east", 1, None),
         ]
 
     def test_a_measured_member_without_an_episode_closes_and_clears(self) -> None:

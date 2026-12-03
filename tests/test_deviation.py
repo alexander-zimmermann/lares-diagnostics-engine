@@ -567,7 +567,7 @@ class TestCreditRises:
 # is the plane's kWp, as Wh per hour.
 _PLANES = (
     Plane(key="West", inverter_id=1, inverter_serial="SN-1", tilt=17.0, azimuth=129.0, kwp=6.435),
-    Plane(key="Ost", inverter_id=2, inverter_serial="SN-2", tilt=17.0, azimuth=-51.0, kwp=6.175),
+    Plane(key="East", inverter_id=2, inverter_serial="SN-2", tilt=17.0, azimuth=-51.0, kwp=6.175),
 )
 
 
@@ -720,7 +720,7 @@ _ENTRY = {
     },
     "references": {
         "West": {"performance_ratio": 0.73},
-        "Ost": {"performance_ratio": 0.74},
+        "East": {"performance_ratio": 0.74},
     },
     "target": {"ga": "15/4/11"},
 }
@@ -785,14 +785,14 @@ class TestAPlaneShortForAWeek:
         assert [o.time for o in west.observations] == [_day(n) for n in range(6, 15)]
 
     def test_the_east_stays_quiet(self) -> None:
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
         assert east.observations == ()
         assert east.state.short_since is None
         assert east.dataless is False
 
     def test_the_week_is_one_episode_on_the_west_alone(self) -> None:
         west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=17)
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
         [episode] = _episodes(west, east, frontier=17)
         assert episode.subject == "west"
         assert episode.started_at == _day(6)
@@ -1137,7 +1137,7 @@ class TestSatelliteExpectation:
         assert list(_west_expected(hours)) == [tomorrow]
 
     def test_the_ratios_are_read_off_the_faults_references(self) -> None:
-        assert performance_ratios(_FAULT) == {"West": 0.73, "Ost": 0.74}
+        assert performance_ratios(_FAULT) == {"West": 0.73, "East": 0.74}
 
 
 def _plan(
@@ -1162,7 +1162,7 @@ def _plan(
 class TestThePlantsPublish:
     def test_the_payload_names_the_worse_plane_and_the_rule(self) -> None:
         west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=9)
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=9)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=9)
         plan = _plan([west, east], [], frontier=9)
         (publish,) = plan.publishes
         assert publish.subject == PLANT
@@ -1196,16 +1196,16 @@ class TestThePlantsPublish:
 
     def test_both_planes_short_are_listed_worst_first(self) -> None:
         west = _judge("West", dict.fromkeys(range(10), 24.0), _EXPECTED_30, frontier=9)
-        east = _judge("Ost", dict.fromkeys(range(10), 15.0), _EXPECTED_30, frontier=9)
+        east = _judge("East", dict.fromkeys(range(10), 15.0), _EXPECTED_30, frontier=9)
         plan = _plan([west, east], [], frontier=9)
         (publish,) = plan.publishes
         body = payload_yield(publish)
-        assert body["plane"] == "Ost"
-        assert [p["plane"] for p in body["planes"]] == ["Ost", "West"]
+        assert body["plane"] == "East"
+        assert [p["plane"] for p in body["planes"]] == ["East", "West"]
 
     def test_a_recovered_plane_clears_the_address_and_names_none(self) -> None:
         west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=17)
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
         plan = _plan([west, east], [OpenEpisodeRow(1, "west", 2)], frontier=17)
         (publish,) = plan.publishes
         assert publish.severity == 0
@@ -1217,7 +1217,7 @@ class TestThePlantsPublish:
         # Nothing judged for three weeks and the observations long out of
         # the window: no computed episode, the stored row stays as it is.
         west = _judge("West", {}, {}, frontier=27)
-        east = _judge("Ost", {}, {}, frontier=27)
+        east = _judge("East", {}, {}, frontier=27)
         plan = _plan([west, east], [OpenEpisodeRow(1, "west", 2)], frontier=27)
         assert plan.publishes == ()
         assert plan.stale_opens == ("west",)
@@ -1227,7 +1227,7 @@ class TestThePlantsPublish:
         # The old rule's one subject is none of this rule's: its open row
         # is closed on the first run, and the address follows the planes.
         west = _judge("West", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
         plan = _plan([west, east], [OpenEpisodeRow(7, PLANT, 1)], frontier=16)
         assert plan.orphan_closes == ((7, _day(16)),)
         (publish,) = plan.publishes

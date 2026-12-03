@@ -1386,7 +1386,7 @@ faults:
     references:
       West:
         performance_ratio: 0.73
-      Ost:
+      East:
         performance_ratio: 0.74
     target:
       ga: "15/4/11"
@@ -1467,7 +1467,7 @@ def test_satellite_expectation_loads_a_performance_ratio_per_plane(tmp_path: Pat
     # Carried as every fault's references are: the plane, the name, the value.
     assert fault.reference_values == (
         ReferenceValue(subject="West", name="performance_ratio", value=0.73),
-        ReferenceValue(subject="Ost", name="performance_ratio", value=0.74),
+        ReferenceValue(subject="East", name="performance_ratio", value=0.74),
     )
     # The healthy levels are the drift kinds' shape, and this is not one.
     assert fault.references == ()
@@ -1534,13 +1534,13 @@ def _pv_site(*planes: str) -> Site:
 
 def test_references_for_exactly_the_sites_planes_fit(tmp_path: Path) -> None:
     faults = FaultList.load(_write(tmp_path, _SATELLITE))
-    check_against_site(faults, _pv_site("West", "Ost"))
+    check_against_site(faults, _pv_site("West", "East"))
 
 
 def test_a_plane_of_the_site_without_a_ratio_is_named(tmp_path: Path) -> None:
     faults = FaultList.load(_write(tmp_path, _SATELLITE))
     with pytest.raises(ValueError) as excinfo:
-        check_against_site(faults, _pv_site("West", "Ost", "Süd"))
+        check_against_site(faults, _pv_site("West", "East", "Süd"))
     assert str(excinfo.value).endswith(
         "fault 'pv_underperformance': references: the site's plane 'Süd' has no "
         "performance ratio"
@@ -1552,7 +1552,7 @@ def test_a_reference_for_a_plane_the_site_lacks_is_named(tmp_path: Path) -> None
     with pytest.raises(ValueError) as excinfo:
         check_against_site(faults, _pv_site("West"))
     assert str(excinfo.value).endswith(
-        "fault 'pv_underperformance': references: 'Ost' is not a plane of the site"
+        "fault 'pv_underperformance': references: 'East' is not a plane of the site"
     )
 
 
@@ -1560,14 +1560,14 @@ def test_a_plane_without_its_inverters_limit_is_named(tmp_path: Path) -> None:
     # The expectation caps every hour at what the inverter delivers; a
     # plane that does not say would be expected its full peak power.
     faults = FaultList.load(_write(tmp_path, _SATELLITE))
-    site = _pv_site("West", "Ost")
+    site = _pv_site("West", "East")
     unlimited = Site(
         location=site.location,
         timezone=site.timezone,
         planes=(
             site.planes[0],
             Plane(
-                key="Ost",
+                key="East",
                 inverter_id=2,
                 inverter_serial="SN-2",
                 tilt=17.0,
@@ -1579,7 +1579,7 @@ def test_a_plane_without_its_inverters_limit_is_named(tmp_path: Path) -> None:
     with pytest.raises(ValueError) as excinfo:
         check_against_site(faults, unlimited)
     assert str(excinfo.value).endswith(
-        "fault 'pv_underperformance': the site's plane 'Ost' declares no ac_limit_kw"
+        "fault 'pv_underperformance': the site's plane 'East' declares no ac_limit_kw"
     )
 
 
@@ -1588,7 +1588,7 @@ def test_two_planes_that_would_share_a_subject_are_named(tmp_path: Path) -> None
     # over the other.
     faults = FaultList.load(_write(tmp_path, _SATELLITE))
     with pytest.raises(ValueError) as excinfo:
-        check_against_site(faults, _pv_site("West", "Ost", "WEST"))
+        check_against_site(faults, _pv_site("West", "East", "WEST"))
     assert str(excinfo.value).endswith(
         "fault 'pv_underperformance': the site's planes 'WEST' and 'West' share the "
         "subject 'west'"
@@ -1597,7 +1597,7 @@ def test_two_planes_that_would_share_a_subject_are_named(tmp_path: Path) -> None
 
 def test_the_forecast_expectation_is_not_held_against_the_planes(tmp_path: Path) -> None:
     faults = FaultList.load(_write(tmp_path, _EXPECTATION))
-    check_against_site(faults, _pv_site("West", "Ost"))
+    check_against_site(faults, _pv_site("West", "East"))
 
 
 # A module against the median module of its plane: per module, rolled up
@@ -1690,12 +1690,12 @@ def test_planes_sharing_a_slug_cannot_carry_a_module_fault(tmp_path: Path) -> No
     # The plane's slug is the entity its address is published on: two
     # planes on one slug would share an address.
     faults = FaultList.load(_write(tmp_path, _MODULES))
-    check_against_site(faults, _pv_site("West", "Ost"))
+    check_against_site(faults, _pv_site("West", "East"))
     with pytest.raises(ValueError) as excinfo:
-        check_against_site(faults, _pv_site("West", "Ost", "OST"))
+        check_against_site(faults, _pv_site("West", "East", "EAST"))
     assert str(excinfo.value).endswith(
-        "fault 'pv_module_underperformance': the site's planes 'OST' and 'Ost' share "
-        "the subject 'ost'"
+        "fault 'pv_module_underperformance': the site's planes 'EAST' and 'East' share "
+        "the subject 'east'"
     )
 
 

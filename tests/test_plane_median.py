@@ -47,7 +47,7 @@ _PLANES = (
         key="West", inverter_id=1, inverter_serial="7E0A-W", tilt=17.0, azimuth=129.0, kwp=6.435
     ),
     Plane(
-        key="Ost", inverter_id=2, inverter_serial="7E0A-O", tilt=17.0, azimuth=-51.0, kwp=6.175
+        key="East", inverter_id=2, inverter_serial="7E0A-E", tilt=17.0, azimuth=-51.0, kwp=6.175
     ),
 )
 
@@ -162,26 +162,26 @@ class TestAModuleShortByAShare:
 
 # The east plane, brighter than the west all day long: more modules, more
 # yield each, so a median taken across both planes would be the east's.
-_OST = _plane_days("O", "7E0A-O", modules=21, days=range(-4, 10), wh=3000.0)
+_EAST = _plane_days("E", "7E0A-E", modules=21, days=range(-4, 10), wh=3000.0)
 
 
 class TestThePlanesStayApart:
     def test_a_module_that_moved_is_held_against_the_plane_it_lay_on_each_day(self) -> None:
         # W05 was rewired from the west inverter to the east one on day 5.
-        moved = [d for d in _WEST + _OST if d.serial != "W05"] + [
-            ModuleDay("W05", "W.1.5", "7E0A-W" if n < 5 else "7E0A-O", _day(n), wh)
+        moved = [d for d in _WEST + _EAST if d.serial != "W05"] + [
+            ModuleDay("W05", "W.1.5", "7E0A-W" if n < 5 else "7E0A-E", _day(n), wh)
             for n in range(-4, 10)
             for wh in ((1000.0 if n < 5 else 3000.0),)
         ]
         measured = _measure(moved, frontier=9)
         assert measured.observations == ()
-        assert measured.states["W05"].plane == "Ost"
+        assert measured.states["W05"].plane == "East"
 
     def test_a_module_of_the_other_plane_never_enters_the_median(self) -> None:
-        measured = _measure(_WEST + _OST, frontier=9)
+        measured = _measure(_WEST + _EAST, frontier=9)
         assert measured.states["W00"].expected == 1000.0
-        assert measured.states["O00"].expected == 3000.0
-        assert (measured.states["W00"].plane, measured.states["O00"].plane) == ("West", "Ost")
+        assert measured.states["E00"].expected == 3000.0
+        assert (measured.states["W00"].plane, measured.states["E00"].plane) == ("West", "East")
         assert measured.observations == ()
 
     def test_a_plane_median_under_the_gate_leaves_the_day_unjudged_on_that_plane(self) -> None:
@@ -194,10 +194,10 @@ class TestThePlanesStayApart:
             else d
             for d in west
         ]
-        measured = _measure(west + _OST, frontier=9)
+        measured = _measure(west + _EAST, frontier=9)
         for serial in ("W00", "W07"):
             assert _day(3) not in {level.day for level in measured.states[serial].levels}
-        assert _day(3) in {level.day for level in measured.states["O00"].levels}
+        assert _day(3) in {level.day for level in measured.states["E00"].levels}
         # The dead module's stretch runs on across the day nobody judged.
         assert measured.states["W07"].short_since == _day(1)
 
@@ -206,7 +206,7 @@ class TestWhatTheSiteAndThePortalDisagreeOn:
     def test_a_plane_no_module_reports_is_dataless_and_named(self) -> None:
         # The east serial matches no module: its plane is blind, never quiet.
         measured = _measure(_WEST, frontier=9)
-        assert measured.record["dataless_planes"] == ["Ost"]
+        assert measured.record["dataless_planes"] == ["East"]
 
     def test_a_plane_whose_modules_moved_to_another_serial_is_dataless_at_once(self) -> None:
         # The west inverter was swapped on day 6 and the site still names the
@@ -216,7 +216,7 @@ class TestWhatTheSiteAndThePortalDisagreeOn:
             for d in _TWELVE_DAYS
         ]
         measured = _measure(swapped, frontier=12)
-        assert measured.record["dataless_planes"] == ["West", "Ost"]
+        assert measured.record["dataless_planes"] == ["West", "East"]
         # Its modules lie on no plane the site declares: not judged at all.
         assert "W00" in measured.record["unplaced"]
         assert "W00" not in measured.states
@@ -328,7 +328,7 @@ _TWO_SHORT = _with(
 class TestThePlanesPublish:
     def test_a_short_module_is_published_on_its_planes_address(self) -> None:
         dead = _with(_WEST, "W07", dict.fromkeys(range(1, 10), 0.0))
-        (publish,) = _plan(dead + _OST, [], frontier=1).publishes
+        (publish,) = _plan(dead + _EAST, [], frontier=1).publishes
         # The plane's slug is the entity: fault.pv_module_underperformance.west.
         assert (publish.subject, publish.entity) == ("west", "west")
         assert publish.severity == 1
@@ -376,7 +376,7 @@ class TestThePlanesPublish:
         assert [m["module"] for m in payload(publish)["modules"]] == ["W03"]
 
     def test_the_last_module_closing_clears_the_plane_and_names_none(self) -> None:
-        healthy = _WEST + _OST
+        healthy = _WEST + _EAST
         (publish,) = _plan(healthy, [OpenEpisodeRow(1, "W07", 2)], frontier=9).publishes
         assert (publish.entity, publish.severity) == ("west", 0)
         body = payload(publish)
@@ -384,12 +384,12 @@ class TestThePlanesPublish:
 
     def test_the_other_plane_is_not_published_when_nothing_moved_on_it(self) -> None:
         dead = _with(_WEST, "W07", dict.fromkeys(range(1, 10), 0.0))
-        result = _plan(dead + _OST, [], frontier=1)
+        result = _plan(dead + _EAST, [], frontier=1)
         assert [p.entity for p in result.publishes] == ["west"]
 
     def test_a_module_the_aggregate_never_listed_is_left_as_it_stands(self) -> None:
         # Its plane cannot be told: the row is neither closed nor published.
-        result = _plan(_WEST + _OST, [OpenEpisodeRow(9, "Z42", 2)], frontier=9)
+        result = _plan(_WEST + _EAST, [OpenEpisodeRow(9, "Z42", 2)], frontier=9)
         assert result.publishes == ()
         assert result.orphan_closes == ()
 
@@ -553,4 +553,4 @@ class TestTheMeasurementReadsLocalDays:
             "mean_shortfall_pct": 20.0,
             "short_since": "2026-06-02T00:00:00+00:00",
         }
-        assert measured.record["dataless_planes"] == ["Ost"]
+        assert measured.record["dataless_planes"] == ["East"]

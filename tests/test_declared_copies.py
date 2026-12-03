@@ -25,7 +25,7 @@ pv:
       azimuth: 129
       kwp: 6.435
       ac_limit_kw: 3.68
-    Ost:
+    East:
       inverter_id: 2
       inverter_serial: SN-2
       tilt: 17
@@ -68,7 +68,7 @@ faults:
     references:
       West:
         performance_ratio: 0.73
-      Ost:
+      East:
         performance_ratio: 0.74
     target:
       ga: 15/4/11
@@ -152,7 +152,7 @@ def test_every_plane_of_the_site_is_upserted(tmp_path: Path) -> None:
             "kwp": 6.435,
         },
         {
-            "plane": "Ost",
+            "plane": "East",
             "inverter_id": 2,
             "inverter_serial": "SN-2",
             "tilt": 17,
@@ -165,7 +165,7 @@ def test_every_plane_of_the_site_is_upserted(tmp_path: Path) -> None:
 def test_planes_the_site_no_longer_declares_are_deleted(tmp_path: Path) -> None:
     db = _write(tmp_path)
 
-    assert db.kept["pv_planes"] == {"planes": ["West", "Ost"]}
+    assert db.kept["pv_planes"] == {"planes": ["West", "East"]}
 
 
 def test_every_reference_of_every_fault_is_upserted_by_its_innermost_name(
@@ -188,7 +188,7 @@ def test_every_reference_of_every_fault_is_upserted_by_its_innermost_name(
         },
         {
             "fault": "pv_underperformance",
-            "subject": "Ost",
+            "subject": "East",
             "name": "performance_ratio",
             "value": 0.74,
         },
@@ -201,7 +201,7 @@ def test_references_no_fault_declares_any_more_are_deleted(tmp_path: Path) -> No
     # The delete spares exactly the declared keys, column by column.
     assert db.kept["fault_references"] == {
         "faults": ["appliance_standby", "pv_underperformance", "pv_underperformance"],
-        "subjects": ["Küche.K15-L1.Gefrierschrank", "West", "Ost"],
+        "subjects": ["Küche.K15-L1.Gefrierschrank", "West", "East"],
         "names": ["healthy_ma", "performance_ratio", "performance_ratio"],
     }
 

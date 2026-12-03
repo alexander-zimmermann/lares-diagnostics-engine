@@ -19,7 +19,7 @@
       "type": "object",
       "properties": {
         "planes": {
-          "$comment": "Keyed by the plane's name as the anomaly addresses carry it (West, Ost): the key travels into payloads and writer rules unchanged.",
+          "$comment": "Keyed by the plane's name on the code side (West, East): the key travels into subjects, payloads and references unchanged; `catalog_name` is how the plane's addresses name it where that differs.",
           "type": "object",
           "minProperties": 1,
           "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9-]*$" },
@@ -42,6 +42,10 @@
     "plane": {
       "type": "object",
       "properties": {
+        "catalog_name": {
+          "$comment": "How the plane's addresses name it in the catalog, the house's word for it (Ost), where it differs from the key; a per-plane name template renders with it.",
+          "type": "string", "minLength": 1
+        },
         "inverter_id": { "type": "integer", "minimum": 1 },
         "inverter_serial": {
           "$comment": "The inverter's serial number as the SolarEdge portal reports it: what ties a module to the plane it lies on.",

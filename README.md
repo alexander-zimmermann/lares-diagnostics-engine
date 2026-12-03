@@ -102,7 +102,7 @@ carries:
   bridge's writer rules. A per-device, per-room or per-plane target may
   add `name`, the address's catalog-name template with `{entity}`
   standing for the entity as the fault's device or room map names it, or
-  as the site keys the plane (`Raumklima.{entity}.FBH.Aktiv-Anomalie`);
+  for the plane's `catalog_name` (`Raumklima.{entity}.FBH.Aktiv-Anomalie`);
   the engine validates it, the lares generator renders it into those
   rules.
 - `dormant` — optional `reason` and `active_when`; the fault loads and
@@ -120,9 +120,11 @@ one-line PR there, not an engine release.
 The fault list says what counts as wrong; `site.yaml`, beside it in the
 same ConfigMap and mounted at `MCP_SITE_FILE`, says what the house is:
 `location`, `timezone`, and `pv.planes` keyed by plane name (`West`,
-`Ost`) with the inverter each plane feeds — its modbus `inverter_id` and
-its `inverter_serial` as the SolarEdge portal reports it, each unique
-across the planes — its `tilt` and `azimuth`
+`East`; the code's names, which subjects, payloads and references carry)
+with the `catalog_name` its addresses carry where the house calls it
+otherwise (`Ost`), the inverter each plane feeds — its modbus
+`inverter_id` and its `inverter_serial` as the SolarEdge portal reports
+it, each unique across the planes — its `tilt` and `azimuth`
 (Open-Meteo convention: 0 south, negative east, positive west), its
 `kwp`, the `ac_limit_kw` of its inverter and, where something stands
 between the plane and a low sun, a `horizon` — sectors of `azimuth_from`,

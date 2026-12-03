@@ -28,9 +28,10 @@ fault with one line.
 
 What the house is, declared in `site.yaml` beside the fault list: where
 it stands, its timezone, its PV **planes** — each keyed by name
-(`West`, `Ost`) with the inverter it feeds, by its modbus id and by the
+(`West`, `East`) with the inverter it feeds, by its modbus id and by the
 serial the portal reports it under, its orientation and its peak power
-in kWp — and its **rooms**, each keyed as its catalog names carry
+in kWp, and the name its addresses carry in the catalog where that is
+the house's own word (`Ost`) — and its **rooms**, each keyed as its catalog names carry
 it (`EG.Flur`) with the channel its temperature is read from. The fault
 list says what counts as wrong; the site says what is there, so a fact
 about the plant is never a fault parameter
@@ -70,7 +71,7 @@ a **back-test** leave it alone.
 ## Plane
 
 One roof face of the PV plant with one orientation, keyed by name
-(`West`, `Ost`) as the site declares it, feeding one inverter. A plane is
+(`West`, `East`) as the site declares it, feeding one inverter. A plane is
 judged against its own sky only and never compared with the other plane.
 
 _Avoid_: roof, string, array, inverter.
@@ -308,7 +309,7 @@ declares its **target** — one address, one per main group, one per device,
 one per room, one per plane — and the kind's declaration says which form it
 expects. A per-device, per-room or per-plane target may carry a **name
 template**, the target address's catalog name with `{entity}` for the
-entity as the fault's own map names it, or as the site keys the plane; the
+entity as the fault's own map names it, or for the plane's catalog name; the
 engine only validates it, the lares generator renders it into the writer
 rules. The **entity slug** is the subject's last token — `2/1/27` to
 `2-1-27`, `EG.Flur` to `eg-flur`, `West` to `west` — exported at the package root

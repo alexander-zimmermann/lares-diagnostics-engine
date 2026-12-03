@@ -33,7 +33,14 @@ _WEST = Plane(
     azimuth=129.0,
     kwp=6.435,
 )
-_OST = Plane(key="Ost", inverter_id=2, inverter_serial="SN-2", tilt=17.0, azimuth=-51.0, kwp=6.175)
+_EAST = Plane(
+    key="East",
+    inverter_id=2,
+    inverter_serial="SN-2",
+    tilt=17.0,
+    azimuth=-51.0,
+    kwp=6.175,
+)
 
 
 def _hour(stamp: str) -> datetime:
@@ -74,7 +81,7 @@ def test_glass_reflects_more_of_a_grazing_beam(angle: float, factor: float) -> N
 
 
 @pytest.mark.parametrize(
-    ("hour_end", "sky", "west", "ost"),
+    ("hour_end", "sky", "west", "east"),
     [
         # A clear midsummer noon: both planes face the sun well enough.
         ("2026-06-20T12:00", Sky(ghi=850.0, dni=800.0, dhi=120.0), 710.218, 873.811),
@@ -88,10 +95,10 @@ def test_glass_reflects_more_of_a_grazing_beam(angle: float, factor: float) -> N
         ("2026-03-05T08:00", Sky(ghi=150.0, dni=500.0, dhi=50.0), 30.470, 286.598),
     ],
 )
-def test_a_planes_hour_matches_pvlib(hour_end: str, sky: Sky, west: float, ost: float) -> None:
+def test_a_planes_hour_matches_pvlib(hour_end: str, sky: Sky, west: float, east: float) -> None:
     hour = _hour(hour_end)
     assert effective_irradiance(_WEST, _HOUSE, hour, sky) == pytest.approx(west, rel=5e-4)
-    assert effective_irradiance(_OST, _HOUSE, hour, sky) == pytest.approx(ost, rel=5e-4)
+    assert effective_irradiance(_EAST, _HOUSE, hour, sky) == pytest.approx(east, rel=5e-4)
 
 
 def test_a_plane_facing_away_from_a_low_sun_gets_less_than_an_even_sky_would_give() -> None:

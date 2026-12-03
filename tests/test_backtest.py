@@ -726,7 +726,7 @@ _PV_SITE = Site(
             ac_limit_kw=4.0,
         ),
         Plane(
-            key="Ost",
+            key="East",
             inverter_id=2,
             inverter_serial="SN-2",
             tilt=17.0,
@@ -746,7 +746,7 @@ _SATELLITE_ENTRY = {
     "parameters": _YIELD_PARAMETERS,
     "references": {
         "West": {"performance_ratio": 0.75},
-        "Ost": {"performance_ratio": 0.75},
+        "East": {"performance_ratio": 0.75},
     },
     "target": {"ga": "15/4/11"},
 }
@@ -835,7 +835,7 @@ def test_a_satellite_candidate_is_judged_per_plane() -> None:
         "mean_shortfall_pct": 50.0,
         "short_since": (_D0 + 5 * _DAY).isoformat(),
     }
-    assert result.measured["subjects"]["ost"]["short_since"] is None
+    assert result.measured["subjects"]["east"]["short_since"] is None
 
 
 def test_a_satellite_candidate_reads_past_the_forecasts_ninety_days() -> None:
@@ -853,7 +853,7 @@ def test_a_satellite_candidate_is_held_against_the_sites_planes() -> None:
     site = Site(
         location=_PV_SITE.location, timezone=_PV_SITE.timezone, planes=_PV_SITE.planes[:1]
     )
-    with pytest.raises(ValueError, match="'Ost' is not a plane of the site"):
+    with pytest.raises(ValueError, match="'East' is not a plane of the site"):
         backtest_fault(_Conn({}), _SATELLITE_ENTRY, weeks=1, site=site)
 
 

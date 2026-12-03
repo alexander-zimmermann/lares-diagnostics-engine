@@ -171,7 +171,7 @@ class Target:
 
     The per-entity forms may carry the address's catalog-name template,
     `{entity}` standing for the entity as the fault's device or room map
-    names it, or as the site keys the plane
+    names it, or for the plane's catalog name
     (`Schalten.{entity}.Stromwert-Standby-Anomalie` renders to
     `Schalten.Küche.K12-L1.Mikrowelle.Stromwert-Standby-Anomalie`). The
     engine only validates it: the lares generator resolves it against the
