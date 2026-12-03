@@ -29,7 +29,16 @@ def _settings() -> Settings:
 _SITE = Site(
     location=Location(latitude=50.626, longitude=6.024),
     timezone="Europe/Berlin",
-    planes=(Plane(key="West", inverter_id=1, tilt=17, azimuth=129, kwp=6.435),),
+    planes=(
+        Plane(
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17,
+            azimuth=129,
+            kwp=6.435,
+        ),
+    ),
 )
 
 

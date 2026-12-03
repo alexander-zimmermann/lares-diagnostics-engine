@@ -614,9 +614,9 @@ def test_target_name_rules_hold_for_python_construction() -> None:
     # The loader's name-template rules, mirrored the same way
     with pytest.raises(ValueError, match=r"name template.*\{entity\}"):
         Target(per_device=True, name="Schalten.Stromwert-Standby-Anomalie")
-    with pytest.raises(ValueError, match="name template.*per_device or per_room"):
+    with pytest.raises(ValueError, match="name template.*per_device, per_room or per_plane"):
         Target(per_main_group=True, name="Zentral.{entity}.Anomalie")
-    with pytest.raises(ValueError, match="name template.*per_device or per_room"):
+    with pytest.raises(ValueError, match="name template.*per_device, per_room or per_plane"):
         Target(ga="1/2/3", name="Zentral.{entity}.Anomalie")
 
 
@@ -761,7 +761,7 @@ def test_target_name_on_a_main_group_target_rejected(tmp_path: Path) -> None:
     # by a template; the field means one thing.
     body = _with_target_name(_VALID, "per_main_group", "Zentral.{entity}.Anomalie")
     with pytest.raises(
-        ValueError, match=r"'channel_silence'.*target\.name.*per_device or per_room"
+        ValueError, match=r"'channel_silence'.*target\.name.*per_device, per_room or per_plane"
     ):
         FaultList.load(_write(tmp_path, body))
 
@@ -771,7 +771,7 @@ def test_target_name_on_a_fixed_address_rejected(tmp_path: Path) -> None:
         "per_device: true", 'ga: "2/2/229"\n      name: "Schalten.{entity}.Anomalie"'
     )
     with pytest.raises(
-        ValueError, match=r"'appliance_runtime'.*target\.name.*per_device or per_room"
+        ValueError, match=r"'appliance_runtime'.*target\.name.*per_device, per_room or per_plane"
     ):
         FaultList.load(_write(tmp_path, body))
 
@@ -1239,7 +1239,16 @@ def _site(*rooms: str) -> Site:
     return Site(
         location=Location(latitude=50.62598, longitude=6.02435),
         timezone="Europe/Berlin",
-        planes=(Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),),
+        planes=(
+            Plane(
+                key="West",
+                inverter_id=1,
+                inverter_serial="SN-1",
+                tilt=17.0,
+                azimuth=129.0,
+                kwp=6.435,
+            ),
+        ),
         rooms={
             key: Room(key=key, temperature=f"Sensorik.{key}.Sensor.Temperatur") for key in rooms
         },
@@ -1377,7 +1386,7 @@ faults:
     references:
       West:
         performance_ratio: 0.73
-      Ost:
+      East:
         performance_ratio: 0.74
     target:
       ga: "15/4/11"
@@ -1458,7 +1467,7 @@ def test_satellite_expectation_loads_a_performance_ratio_per_plane(tmp_path: Pat
     # Carried as every fault's references are: the plane, the name, the value.
     assert fault.reference_values == (
         ReferenceValue(subject="West", name="performance_ratio", value=0.73),
-        ReferenceValue(subject="Ost", name="performance_ratio", value=0.74),
+        ReferenceValue(subject="East", name="performance_ratio", value=0.74),
     )
     # The healthy levels are the drift kinds' shape, and this is not one.
     assert fault.references == ()
@@ -1509,7 +1518,15 @@ def _pv_site(*planes: str) -> Site:
         location=Location(latitude=50.62598, longitude=6.02435),
         timezone="Europe/Berlin",
         planes=tuple(
-            Plane(key=key, inverter_id=n, tilt=17.0, azimuth=0.0, kwp=6.0, ac_limit_kw=4.0)
+            Plane(
+                key=key,
+                inverter_id=n,
+                inverter_serial=f"SN-{n}",
+                tilt=17.0,
+                azimuth=0.0,
+                kwp=6.0,
+                ac_limit_kw=4.0,
+            )
             for n, key in enumerate(planes, start=1)
         ),
     )
@@ -1517,13 +1534,13 @@ def _pv_site(*planes: str) -> Site:
 
 def test_references_for_exactly_the_sites_planes_fit(tmp_path: Path) -> None:
     faults = FaultList.load(_write(tmp_path, _SATELLITE))
-    check_against_site(faults, _pv_site("West", "Ost"))
+    check_against_site(faults, _pv_site("West", "East"))
 
 
 def test_a_plane_of_the_site_without_a_ratio_is_named(tmp_path: Path) -> None:
     faults = FaultList.load(_write(tmp_path, _SATELLITE))
     with pytest.raises(ValueError) as excinfo:
-        check_against_site(faults, _pv_site("West", "Ost", "Süd"))
+        check_against_site(faults, _pv_site("West", "East", "Süd"))
     assert str(excinfo.value).endswith(
         "fault 'pv_underperformance': references: the site's plane 'Süd' has no "
         "performance ratio"
@@ -1535,7 +1552,7 @@ def test_a_reference_for_a_plane_the_site_lacks_is_named(tmp_path: Path) -> None
     with pytest.raises(ValueError) as excinfo:
         check_against_site(faults, _pv_site("West"))
     assert str(excinfo.value).endswith(
-        "fault 'pv_underperformance': references: 'Ost' is not a plane of the site"
+        "fault 'pv_underperformance': references: 'East' is not a plane of the site"
     )
 
 
@@ -1543,16 +1560,26 @@ def test_a_plane_without_its_inverters_limit_is_named(tmp_path: Path) -> None:
     # The expectation caps every hour at what the inverter delivers; a
     # plane that does not say would be expected its full peak power.
     faults = FaultList.load(_write(tmp_path, _SATELLITE))
-    site = _pv_site("West", "Ost")
+    site = _pv_site("West", "East")
     unlimited = Site(
         location=site.location,
         timezone=site.timezone,
-        planes=(site.planes[0], Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=0.0, kwp=6.0)),
+        planes=(
+            site.planes[0],
+            Plane(
+                key="East",
+                inverter_id=2,
+                inverter_serial="SN-2",
+                tilt=17.0,
+                azimuth=0.0,
+                kwp=6.0,
+            ),
+        ),
     )
     with pytest.raises(ValueError) as excinfo:
         check_against_site(faults, unlimited)
     assert str(excinfo.value).endswith(
-        "fault 'pv_underperformance': the site's plane 'Ost' declares no ac_limit_kw"
+        "fault 'pv_underperformance': the site's plane 'East' declares no ac_limit_kw"
     )
 
 
@@ -1561,7 +1588,7 @@ def test_two_planes_that_would_share_a_subject_are_named(tmp_path: Path) -> None
     # over the other.
     faults = FaultList.load(_write(tmp_path, _SATELLITE))
     with pytest.raises(ValueError) as excinfo:
-        check_against_site(faults, _pv_site("West", "Ost", "WEST"))
+        check_against_site(faults, _pv_site("West", "East", "WEST"))
     assert str(excinfo.value).endswith(
         "fault 'pv_underperformance': the site's planes 'WEST' and 'West' share the "
         "subject 'west'"
@@ -1570,7 +1597,106 @@ def test_two_planes_that_would_share_a_subject_are_named(tmp_path: Path) -> None
 
 def test_the_forecast_expectation_is_not_held_against_the_planes(tmp_path: Path) -> None:
     faults = FaultList.load(_write(tmp_path, _EXPECTATION))
-    check_against_site(faults, _pv_site("West", "Ost"))
+    check_against_site(faults, _pv_site("West", "East"))
+
+
+# A module against the median module of its plane: per module, rolled up
+# onto its plane's address, and the gate in watt-hours on the
+# plane's median.
+_MODULES = """
+faults:
+  - name: pv_module_underperformance
+    sentence: "Ein Modul hat über die letzten 5 Tage im Schnitt mehr als 15 %
+      weniger erzeugt als das mittlere Modul seiner Dachfläche."
+    unit: "× des erlaubten Fehlbetrags"
+    kind: deviation
+    expectation: plane_median
+    parameters:
+      window_days: 5
+      min_window_fraction: 0.8
+      min_shortfall_pct: 15
+      min_expected_wh: 500
+    target:
+      per_plane: true
+      name: "Versorgungstechnik.Photovoltaik.Wechselrichter-{entity}.Leistung-Anomalie"
+"""
+
+
+def test_the_plane_median_expectation_loads_its_gate_in_watt_hours(tmp_path: Path) -> None:
+    [fault] = FaultList.load(_write(tmp_path, _MODULES))
+    assert fault.expectation is DeviationExpectation.PLANE_MEDIAN
+    assert fault.parameters["min_expected_wh"] == 500
+    assert fault.reference_values == ()
+
+
+def test_the_plane_median_needs_its_gate(tmp_path: Path) -> None:
+    body = _MODULES.replace("      min_expected_wh: 500\n", "")
+    with pytest.raises(ValueError, match=r"'pv_module_underperformance'.*min_expected_wh"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_the_plane_median_gate_is_not_in_kilowatt_hours(tmp_path: Path) -> None:
+    body = _MODULES.replace("min_expected_wh: 500", "min_expected_kwh: 0.5")
+    with pytest.raises(ValueError) as excinfo:
+        FaultList.load(_write(tmp_path, body))
+    assert str(excinfo.value).endswith(
+        "fault 'pv_module_underperformance': parameters: min_expected_kwh is not the gate "
+        "of plane_median — that is min_expected_wh"
+    )
+
+
+def test_the_plane_median_declares_no_references(tmp_path: Path) -> None:
+    # The median module of the plane is measured, not declared.
+    body = _MODULES + """    references:
+      West:
+        performance_ratio: 0.73
+"""
+    with pytest.raises(ValueError, match=r"'pv_module_underperformance': references: only"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_per_plane_target_loads_its_name_template(tmp_path: Path) -> None:
+    [fault] = FaultList.load(_write(tmp_path, _MODULES))
+    assert fault.target == Target(
+        per_plane=True,
+        name="Versorgungstechnik.Photovoltaik.Wechselrichter-{entity}.Leistung-Anomalie",
+    )
+    assert fault.target.form == "per_plane"
+
+
+def test_per_plane_target_is_one_form_of_five(tmp_path: Path) -> None:
+    body = _MODULES.replace("per_plane: true", "per_plane: true\n      per_room: true")
+    with pytest.raises(ValueError, match=r"'pv_module_underperformance'.*target"):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_per_plane_template_without_the_entity_placeholder_rejected(tmp_path: Path) -> None:
+    # Both planes would land on one inverter's address.
+    body = _MODULES.replace("Wechselrichter-{entity}", "Wechselrichter-West")
+    with pytest.raises(
+        ValueError, match=r"'pv_module_underperformance'.*target\.name.*\{entity\}"
+    ):
+        FaultList.load(_write(tmp_path, body))
+
+
+def test_per_plane_rules_hold_for_python_construction() -> None:
+    with pytest.raises(ValueError, match="exactly one"):
+        Target(per_plane=True, per_room=True)
+    with pytest.raises(ValueError, match=r"name template.*\{entity\}"):
+        Target(per_plane=True, name="Wechselrichter-West.Leistung-Anomalie")
+
+
+def test_planes_sharing_a_slug_cannot_carry_a_module_fault(tmp_path: Path) -> None:
+    # The plane's slug is the entity its address is published on: two
+    # planes on one slug would share an address.
+    faults = FaultList.load(_write(tmp_path, _MODULES))
+    check_against_site(faults, _pv_site("West", "East"))
+    with pytest.raises(ValueError) as excinfo:
+        check_against_site(faults, _pv_site("West", "East", "EAST"))
+    assert str(excinfo.value).endswith(
+        "fault 'pv_module_underperformance': the site's planes 'EAST' and 'East' share "
+        "the subject 'east'"
+    )
 
 
 def test_every_faults_references_are_carried_as_subject_name_value(tmp_path: Path) -> None:

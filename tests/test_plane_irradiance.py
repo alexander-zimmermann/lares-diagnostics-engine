@@ -25,8 +25,22 @@ from lares_diagnostics_engine.plane_irradiance import (
 from lares_diagnostics_engine.site import HorizonSector, Location, Plane
 
 _HOUSE = Location(latitude=50.6, longitude=6.0)
-_WEST = Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435)
-_OST = Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.175)
+_WEST = Plane(
+    key="West",
+    inverter_id=1,
+    inverter_serial="SN-1",
+    tilt=17.0,
+    azimuth=129.0,
+    kwp=6.435,
+)
+_EAST = Plane(
+    key="East",
+    inverter_id=2,
+    inverter_serial="SN-2",
+    tilt=17.0,
+    azimuth=-51.0,
+    kwp=6.175,
+)
 
 
 def _hour(stamp: str) -> datetime:
@@ -67,7 +81,7 @@ def test_glass_reflects_more_of_a_grazing_beam(angle: float, factor: float) -> N
 
 
 @pytest.mark.parametrize(
-    ("hour_end", "sky", "west", "ost"),
+    ("hour_end", "sky", "west", "east"),
     [
         # A clear midsummer noon: both planes face the sun well enough.
         ("2026-06-20T12:00", Sky(ghi=850.0, dni=800.0, dhi=120.0), 710.218, 873.811),
@@ -81,10 +95,10 @@ def test_glass_reflects_more_of_a_grazing_beam(angle: float, factor: float) -> N
         ("2026-03-05T08:00", Sky(ghi=150.0, dni=500.0, dhi=50.0), 30.470, 286.598),
     ],
 )
-def test_a_planes_hour_matches_pvlib(hour_end: str, sky: Sky, west: float, ost: float) -> None:
+def test_a_planes_hour_matches_pvlib(hour_end: str, sky: Sky, west: float, east: float) -> None:
     hour = _hour(hour_end)
     assert effective_irradiance(_WEST, _HOUSE, hour, sky) == pytest.approx(west, rel=5e-4)
-    assert effective_irradiance(_OST, _HOUSE, hour, sky) == pytest.approx(ost, rel=5e-4)
+    assert effective_irradiance(_EAST, _HOUSE, hour, sky) == pytest.approx(east, rel=5e-4)
 
 
 def test_a_plane_facing_away_from_a_low_sun_gets_less_than_an_even_sky_would_give() -> None:
@@ -110,7 +124,13 @@ def test_a_sun_below_the_declared_horizon_leaves_the_diffuse_light() -> None:
     def west(elevation: float, azimuth_from: float = 40.0) -> Plane:
         sector = HorizonSector(azimuth_from=azimuth_from, azimuth_to=120.0, elevation=elevation)
         return Plane(
-            key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435, horizon=(sector,)
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+            horizon=(sector,),
         )
 
     assert effective_irradiance(west(25.0), _HOUSE, hour, sky) == pytest.approx(55.189, rel=5e-4)

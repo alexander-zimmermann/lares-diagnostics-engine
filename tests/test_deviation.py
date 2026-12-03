@@ -566,8 +566,8 @@ class TestCreditRises:
 # The two planes as the site file declares them: the bound per inverter
 # is the plane's kWp, as Wh per hour.
 _PLANES = (
-    Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),
-    Plane(key="Ost", inverter_id=2, tilt=17.0, azimuth=-51.0, kwp=6.175),
+    Plane(key="West", inverter_id=1, inverter_serial="SN-1", tilt=17.0, azimuth=129.0, kwp=6.435),
+    Plane(key="East", inverter_id=2, inverter_serial="SN-2", tilt=17.0, azimuth=-51.0, kwp=6.175),
 )
 
 
@@ -682,7 +682,7 @@ class TestJudgedDays:
         actual = {_day(0): 30.0, _day(1): 5.0, _day(2): 40.0}
         expected = {_day(0): 40.0, _day(1): 1.0, _day(3): 40.0}
         judged = judged_days(
-            actual, expected, min_expected_kwh=3.0, frontier=_day(3)
+            actual, expected, min_expected=3.0, frontier=_day(3)
         )
         # Day 1 expected too little to score, day 2 has no forecast and day 3
         # no production.
@@ -691,19 +691,19 @@ class TestJudgedDays:
     def test_a_day_past_the_frontier_is_not_judged_yet(self) -> None:
         actual = {_day(0): 30.0, _day(1): 10.0}
         expected = {_day(0): 40.0, _day(1): 40.0}
-        judged = judged_days(actual, expected, min_expected_kwh=3.0, frontier=_day(0))
+        judged = judged_days(actual, expected, min_expected=3.0, frontier=_day(0))
         assert [d.day for d in judged] == [_day(0)]
 
     def test_the_shortfall_is_a_percentage_of_the_expectation(self) -> None:
         [day] = judged_days(
-            {_day(0): 26.0}, {_day(0): 40.0}, min_expected_kwh=3.0, frontier=_day(0)
+            {_day(0): 26.0}, {_day(0): 40.0}, min_expected=3.0, frontier=_day(0)
         )
         assert day.shortfall_pct == 35.0
 
 
 # The rule the fault declares: the five-day rule of the satellite reference.
 _RULE = YieldRule(
-    min_shortfall_pct=15.0, window_days=5, min_window_fraction=0.8, min_expected_kwh=7.5
+    min_shortfall_pct=15.0, window_days=5, min_window_fraction=0.8, min_expected=7.5
 )
 
 _ENTRY = {
@@ -720,7 +720,7 @@ _ENTRY = {
     },
     "references": {
         "West": {"performance_ratio": 0.73},
-        "Ost": {"performance_ratio": 0.74},
+        "East": {"performance_ratio": 0.74},
     },
     "target": {"ga": "15/4/11"},
 }
@@ -729,9 +729,7 @@ _FAULT = parse_entry(_ENTRY)
 
 def _plane(key: str, expected: dict[datetime, float]) -> Expected:
     """One plane as the satellite expectation states it."""
-    return Expected(
-        subject=key.lower(), plane=key, inverter_ids=(1 if key == "West" else 2,), kwh=expected
-    )
+    return Expected(subject=key.lower(), plane=key, by_day=expected)
 
 
 def _kwh(days: dict[int, float]) -> dict[datetime, float]:
@@ -787,14 +785,14 @@ class TestAPlaneShortForAWeek:
         assert [o.time for o in west.observations] == [_day(n) for n in range(6, 15)]
 
     def test_the_east_stays_quiet(self) -> None:
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
         assert east.observations == ()
         assert east.state.short_since is None
         assert east.dataless is False
 
     def test_the_week_is_one_episode_on_the_west_alone(self) -> None:
         west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=17)
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
         [episode] = _episodes(west, east, frontier=17)
         assert episode.subject == "west"
         assert episode.started_at == _day(6)
@@ -809,7 +807,7 @@ class TestAPlaneShortForAWeek:
         state = west.state
         assert (state.subject, state.plane) == ("west", "West")
         assert state.day == _day(9)
-        assert (state.actual_kwh, state.expected_kwh) == (15.0, 30.0)
+        assert (state.actual, state.expected) == (15.0, 30.0)
         assert state.shortfall_pct == pytest.approx(50.0)
         assert state.mean_shortfall_pct == pytest.approx(50.0)
         assert state.short_since == _day(6)
@@ -866,7 +864,7 @@ class TestADayUnderTheGate:
 def _yield_days(shortfalls: dict[int, float]) -> list[YieldDay]:
     """Judged days by offset, each this many percent under an expected 30 kWh."""
     return [
-        YieldDay(day=_day(n), actual_kwh=30.0 * (1 - pct / 100.0), expected_kwh=30.0)
+        YieldDay(day=_day(n), actual=30.0 * (1 - pct / 100.0), expected=30.0)
         for n, pct in sorted(shortfalls.items())
     ]
 
@@ -1064,7 +1062,15 @@ class TestTheNewestDayBothSidesKnow:
 # The house the plane computation's reference values were taken at, and the
 # west plane with the inverter that caps it.
 _HOUSE = Location(latitude=50.6, longitude=6.0)
-_WEST = Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435, ac_limit_kw=3.68)
+_WEST = Plane(
+    key="West",
+    inverter_id=1,
+    inverter_serial="SN-1",
+    tilt=17.0,
+    azimuth=129.0,
+    kwp=6.435,
+    ac_limit_kw=3.68,
+)
 _SOLSTICE = datetime(2026, 6, 20, tzinfo=UTC)
 _DARK = Sky(ghi=0.0, dni=0.0, dhi=0.0)
 # The hour to 12:00 UTC under a clear sky: 710.2 W/m² reach the west
@@ -1099,12 +1105,25 @@ class TestSatelliteExpectation:
         assert _west_expected(hours) == {_SOLSTICE: 3.68}
         # Under a larger inverter the same hour is expected whole.
         larger = Plane(
-            key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435, ac_limit_kw=6.0
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+            ac_limit_kw=6.0,
         )
         assert _west_expected(hours, larger)[_SOLSTICE] > 4.9
 
     def test_a_plane_without_its_inverters_limit_is_not_expected_anything(self) -> None:
-        unlimited = Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435)
+        unlimited = Plane(
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+        )
         with pytest.raises(ValueError, match="West.*ac_limit_kw"):
             _west_expected(_sky_day(_SOLSTICE, {12: _CLEAR_NOON}), unlimited)
 
@@ -1118,7 +1137,7 @@ class TestSatelliteExpectation:
         assert list(_west_expected(hours)) == [tomorrow]
 
     def test_the_ratios_are_read_off_the_faults_references(self) -> None:
-        assert performance_ratios(_FAULT) == {"West": 0.73, "Ost": 0.74}
+        assert performance_ratios(_FAULT) == {"West": 0.73, "East": 0.74}
 
 
 def _plan(
@@ -1143,7 +1162,7 @@ def _plan(
 class TestThePlantsPublish:
     def test_the_payload_names_the_worse_plane_and_the_rule(self) -> None:
         west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=9)
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=9)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=9)
         plan = _plan([west, east], [], frontier=9)
         (publish,) = plan.publishes
         assert publish.subject == PLANT
@@ -1177,16 +1196,16 @@ class TestThePlantsPublish:
 
     def test_both_planes_short_are_listed_worst_first(self) -> None:
         west = _judge("West", dict.fromkeys(range(10), 24.0), _EXPECTED_30, frontier=9)
-        east = _judge("Ost", dict.fromkeys(range(10), 15.0), _EXPECTED_30, frontier=9)
+        east = _judge("East", dict.fromkeys(range(10), 15.0), _EXPECTED_30, frontier=9)
         plan = _plan([west, east], [], frontier=9)
         (publish,) = plan.publishes
         body = payload_yield(publish)
-        assert body["plane"] == "Ost"
-        assert [p["plane"] for p in body["planes"]] == ["Ost", "West"]
+        assert body["plane"] == "East"
+        assert [p["plane"] for p in body["planes"]] == ["East", "West"]
 
     def test_a_recovered_plane_clears_the_address_and_names_none(self) -> None:
         west = _judge("West", _WEST_HALVED, _EXPECTED_30, frontier=17)
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=17)
         plan = _plan([west, east], [OpenEpisodeRow(1, "west", 2)], frontier=17)
         (publish,) = plan.publishes
         assert publish.severity == 0
@@ -1198,7 +1217,7 @@ class TestThePlantsPublish:
         # Nothing judged for three weeks and the observations long out of
         # the window: no computed episode, the stored row stays as it is.
         west = _judge("West", {}, {}, frontier=27)
-        east = _judge("Ost", {}, {}, frontier=27)
+        east = _judge("East", {}, {}, frontier=27)
         plan = _plan([west, east], [OpenEpisodeRow(1, "west", 2)], frontier=27)
         assert plan.publishes == ()
         assert plan.stale_opens == ("west",)
@@ -1208,7 +1227,7 @@ class TestThePlantsPublish:
         # The old rule's one subject is none of this rule's: its open row
         # is closed on the first run, and the address follows the planes.
         west = _judge("West", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
-        east = _judge("Ost", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
+        east = _judge("East", _EAST_HEALTHY, _EXPECTED_30, frontier=16)
         plan = _plan([west, east], [OpenEpisodeRow(7, PLANT, 1)], frontier=16)
         assert plan.orphan_closes == ((7, _day(16)),)
         (publish,) = plan.publishes

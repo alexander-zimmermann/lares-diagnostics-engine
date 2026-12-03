@@ -84,6 +84,9 @@ class DeviationExpectation(StrEnum):
     # What the satellite saw of the sky, brought onto each plane, times the
     # plane's peak power and its declared performance ratio.
     SATELLITE_RADIATION = "satellite_radiation"
+    # The median module of a module's own plane, on the same day: per
+    # module, against its peers rather than a model of the sky.
+    PLANE_MEDIAN = "plane_median"
 
 
 # The gate each expectation owns: the parameter below which a day expected
@@ -92,7 +95,21 @@ class DeviationExpectation(StrEnum):
 _EXPECTATION_GATE = {
     DeviationExpectation.FORECAST_SOLAR: "min_expected_kwh",
     DeviationExpectation.SATELLITE_RADIATION: "min_expected_kwh",
+    DeviationExpectation.PLANE_MEDIAN: "min_expected_wh",
 }
+
+# The expectations that judge each plane, or each module on its plane: the
+# plane's slug is a subject or an entity token, so the site's planes must
+# not share one.
+_PER_PLANE_EXPECTATIONS = frozenset(
+    {DeviationExpectation.SATELLITE_RADIATION, DeviationExpectation.PLANE_MEDIAN}
+)
+
+
+def expectation_gate(expectation: DeviationExpectation) -> str:
+    """The parameter an expectation's gate is declared under — its unit is
+    the expectation's, so its name is too."""
+    return _EXPECTATION_GATE[expectation]
 
 # The name a plane's performance ratio is declared under.
 PERFORMANCE_RATIO = "performance_ratio"
@@ -138,16 +155,24 @@ class Scope:
     exclude: tuple[str, ...] = ()
 
 
+# The target forms that carry an entity, and so may name their address by
+# a template.
+_NAMED_FORMS = ("per_device", "per_room", "per_plane")
+_NAMED_FORMS_TEXT = "a name template belongs to a per_device, per_room or per_plane target"
+
+
 @dataclass(frozen=True, slots=True)
 class Target:
     """One group address, one address per matched main group in that
     group's Zentral block (channel silence), one address per declared
-    device (appliance runtime), or one per declared room (room deviation)
-    — resolved via the catalog and the writer rules, never listed here.
+    device (appliance runtime), one per declared room (room deviation), or
+    one per plane of the site (a module against its plane's median) —
+    resolved via the catalog and the writer rules, never listed here.
 
     The per-entity forms may carry the address's catalog-name template,
     `{entity}` standing for the entity as the fault's device or room map
-    names it (`Schalten.{entity}.Stromwert-Standby-Anomalie` renders to
+    names it, or for the plane's catalog name
+    (`Schalten.{entity}.Stromwert-Standby-Anomalie` renders to
     `Schalten.Küche.K12-L1.Mikrowelle.Stromwert-Standby-Anomalie`). The
     engine only validates it: the lares generator resolves it against the
     catalog into the writer rules, delivery stays the bridge's job.
@@ -157,25 +182,32 @@ class Target:
     per_main_group: bool = False
     per_device: bool = False
     per_room: bool = False
+    per_plane: bool = False
     name: str | None = None
 
     def __post_init__(self) -> None:
         # Mirrors the schema's oneOf so the union holds for Python-side
         # construction too, not only for loaded files.
-        forms = (self.ga is not None, self.per_main_group, self.per_device, self.per_room)
+        forms = (
+            self.ga is not None,
+            self.per_main_group,
+            self.per_device,
+            self.per_room,
+            self.per_plane,
+        )
         if sum(forms) != 1:
             raise ValueError(
-                "target is exactly one of ga, per_main_group, per_device or per_room"
+                "target is exactly one of ga, per_main_group, per_device, per_room or per_plane"
             )
         # And the loader's name-template rules, for the same reason.
-        if self.name is not None and not (self.per_device or self.per_room):
-            raise ValueError("a name template belongs to a per_device or per_room target")
+        if self.name is not None and self.form not in _NAMED_FORMS:
+            raise ValueError(_NAMED_FORMS_TEXT)
         if self.name is not None and "{entity}" not in self.name:
             raise ValueError("a name template needs an {entity} placeholder")
 
     @property
     def form(self) -> str:
-        """Which of the four this target declares — exactly one, by
+        """Which of the five this target declares — exactly one, by
         construction, so a runner can compare it against the form its kind
         delivers on."""
         if self.ga is not None:
@@ -184,7 +216,9 @@ class Target:
             return "per_main_group"
         if self.per_device:
             return "per_device"
-        return "per_room"
+        if self.per_room:
+            return "per_room"
+        return "per_plane"
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,7 +457,10 @@ def parse_entry(entry: Mapping[str, Any]) -> Fault:
 def check_against_site(faults: Iterable[Fault], site: Site) -> None:
     """Every room a fault names is a room of the site, and a fault judged
     against the satellite expectation declares a performance ratio for
-    exactly the site's planes, each of which states its inverter's limit.
+    exactly the site's planes, each of which states its inverter's limit;
+    and where a fault judges per plane — against the satellite, or each
+    module against its plane's median — no two planes share a slug, the
+    subject or entity token each is delivered on.
     The fault says how cold a room may fall and what a healthy plane
     delivers, the site which channel reads the room and which planes there
     are; a room the site does not declare would be measured on nothing, a
@@ -439,32 +476,32 @@ def check_against_site(faults: Iterable[Fault], site: Site) -> None:
     ]
     planes = {plane.key for plane in site.planes}
     for fault in faults:
-        if fault.expectation is not DeviationExpectation.SATELLITE_RADIATION:
-            continue
-        declared = {reference.subject for reference in fault.reference_values}
-        problems.extend(
-            f"fault {fault.name!r}: references: {key!r} is not a plane of the site"
-            for key in sorted(declared - planes)
-        )
-        problems.extend(
-            f"fault {fault.name!r}: references: the site's plane {key!r} has no "
-            f"performance ratio"
-            for key in sorted(planes - declared)
-        )
-        problems.extend(
-            f"fault {fault.name!r}: the site's plane {plane.key!r} declares no ac_limit_kw"
-            for plane in site.planes
-            if plane.ac_limit_kw is None
-        )
-        subjects: dict[str, str] = {}
-        for key in sorted(planes):
-            subject = entity_slug(key)
-            if subject in subjects:
-                problems.append(
-                    f"fault {fault.name!r}: the site's planes {subjects[subject]!r} and "
-                    f"{key!r} share the subject {subject!r}"
-                )
-            subjects.setdefault(subject, key)
+        if fault.expectation is DeviationExpectation.SATELLITE_RADIATION:
+            declared = {reference.subject for reference in fault.reference_values}
+            problems.extend(
+                f"fault {fault.name!r}: references: {key!r} is not a plane of the site"
+                for key in sorted(declared - planes)
+            )
+            problems.extend(
+                f"fault {fault.name!r}: references: the site's plane {key!r} has no "
+                f"performance ratio"
+                for key in sorted(planes - declared)
+            )
+            problems.extend(
+                f"fault {fault.name!r}: the site's plane {plane.key!r} declares no ac_limit_kw"
+                for plane in site.planes
+                if plane.ac_limit_kw is None
+            )
+        if fault.expectation in _PER_PLANE_EXPECTATIONS:
+            subjects: dict[str, str] = {}
+            for key in sorted(planes):
+                subject = entity_slug(key)
+                if subject in subjects:
+                    problems.append(
+                        f"fault {fault.name!r}: the site's planes {subjects[subject]!r} and "
+                        f"{key!r} share the subject {subject!r}"
+                    )
+                subjects.setdefault(subject, key)
     if problems:
         raise ValueError("the fault list does not fit the site: " + "; ".join(problems))
 
@@ -557,11 +594,8 @@ def _check_target(raw: dict[str, Any]) -> str | None:
     target = raw.get("target", {})
     if "name" not in target:
         return None
-    if not (target.get("per_device") or target.get("per_room")):
-        return (
-            f"fault {raw['name']!r}: target.name: "
-            f"a name template belongs to a per_device or per_room target"
-        )
+    if not any(target.get(form) for form in _NAMED_FORMS):
+        return f"fault {raw['name']!r}: target.name: {_NAMED_FORMS_TEXT}"
     if "{entity}" not in target["name"]:
         return (
             f"fault {raw['name']!r}: target.name: the template needs an {{entity}} "
@@ -796,6 +830,7 @@ def _parse_target(target: dict[str, Any]) -> Target:
         per_main_group=target.get("per_main_group", False),
         per_device=target.get("per_device", False),
         per_room=target.get("per_room", False),
+        per_plane=target.get("per_plane", False),
         name=target.get("name"),
     )
 

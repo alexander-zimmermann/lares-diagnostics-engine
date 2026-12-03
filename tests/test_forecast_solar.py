@@ -19,8 +19,8 @@ from lares_diagnostics_engine import forecast_solar, nats_publisher
 from lares_diagnostics_engine.config import Settings
 from lares_diagnostics_engine.site import Location, Plane, Site
 
-_OST = Plane(key="Ost", inverter_id=2, tilt=17, azimuth=-51, kwp=6.175)
-_WEST = Plane(key="West", inverter_id=1, tilt=17, azimuth=129, kwp=6.435)
+_EAST = Plane(key="East", inverter_id=2, inverter_serial="SN-2", tilt=17, azimuth=-51, kwp=6.175)
+_WEST = Plane(key="West", inverter_id=1, inverter_serial="SN-1", tilt=17, azimuth=129, kwp=6.435)
 
 
 def _settings(api_key: str = "AAAA-test-key-BBBB", site_file: str | None = None) -> Settings:
@@ -38,7 +38,7 @@ def _site(*planes: Plane) -> Site:
     return Site(
         location=Location(latitude=50.626, longitude=6.024),
         timezone="Europe/Berlin",
-        planes=planes or (_OST, _WEST),
+        planes=planes or (_EAST, _WEST),
     )
 
 
@@ -50,8 +50,8 @@ def _site_file(tmp_path: Path) -> Path:
         timezone: Europe/Berlin
         pv:
           planes:
-            Ost: {inverter_id: 2, tilt: 17, azimuth: -51, kwp: 6.175}
-            West: {inverter_id: 1, tilt: 17, azimuth: 129, kwp: 6.435}
+            East: {inverter_id: 2, inverter_serial: SN-2, tilt: 17, azimuth: -51, kwp: 6.175}
+            West: {inverter_id: 1, inverter_serial: SN-1, tilt: 17, azimuth: 129, kwp: 6.435}
         """,
         encoding="utf-8",
     )
@@ -75,8 +75,8 @@ def test_build_url_requires_api_key() -> None:
 
 def test_build_url_three_planes_scales() -> None:
     """Adding a 3rd plane is a site.yaml change, nothing here."""
-    third = Plane(key="Garage", inverter_id=3, tilt=30, azimuth=0, kwp=2.0)
-    url = forecast_solar._build_url(_settings(), _site(_OST, _WEST, third))
+    third = Plane(key="Garage", inverter_id=3, inverter_serial="SN-3", tilt=30, azimuth=0, kwp=2.0)
+    url = forecast_solar._build_url(_settings(), _site(_EAST, _WEST, third))
     assert url.endswith("/17/-51/6.175/17/129/6.435/30/0/2.0")
 
 

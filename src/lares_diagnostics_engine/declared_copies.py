@@ -38,6 +38,7 @@ def write_declared_copies(
         {
             "plane": plane.key,
             "inverter_id": plane.inverter_id,
+            "inverter_serial": plane.inverter_serial,
             "tilt": plane.tilt,
             "azimuth": plane.azimuth,
             "kwp": plane.kwp,
@@ -66,20 +67,26 @@ def _write_planes(conn: psycopg.Connection[DictRow], planes: list[dict[str, obje
         {"planes": [row["plane"] for row in planes]},
     )
     with conn.cursor() as cur:
-        # `inverter_serial` is not the site's to state yet and is left alone.
         cur.executemany(
             """
-            INSERT INTO pv_planes (plane, inverter_id, tilt, azimuth, kwp)
-            VALUES (%(plane)s, %(inverter_id)s, %(tilt)s, %(azimuth)s, %(kwp)s)
+            INSERT INTO pv_planes (plane, inverter_id, inverter_serial, tilt, azimuth, kwp)
+            VALUES (
+                %(plane)s, %(inverter_id)s, %(inverter_serial)s, %(tilt)s, %(azimuth)s, %(kwp)s
+            )
             ON CONFLICT (plane) DO UPDATE
                 SET inverter_id = EXCLUDED.inverter_id,
+                    inverter_serial = EXCLUDED.inverter_serial,
                     tilt = EXCLUDED.tilt,
                     azimuth = EXCLUDED.azimuth,
                     kwp = EXCLUDED.kwp,
                     updated_at = now()
-                WHERE (pv_planes.inverter_id, pv_planes.tilt, pv_planes.azimuth, pv_planes.kwp)
-                    IS DISTINCT FROM
-                    (EXCLUDED.inverter_id, EXCLUDED.tilt, EXCLUDED.azimuth, EXCLUDED.kwp)
+                WHERE (
+                    pv_planes.inverter_id, pv_planes.inverter_serial,
+                    pv_planes.tilt, pv_planes.azimuth, pv_planes.kwp
+                ) IS DISTINCT FROM (
+                    EXCLUDED.inverter_id, EXCLUDED.inverter_serial,
+                    EXCLUDED.tilt, EXCLUDED.azimuth, EXCLUDED.kwp
+                )
             """,
             planes,
         )

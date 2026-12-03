@@ -20,6 +20,7 @@ from lares_diagnostics_engine import (
     drift,
     duration,
     nats_publisher,
+    plane_median,
     silence,
     volume,
 )
@@ -40,7 +41,7 @@ from lares_diagnostics_engine.faults import (
 from lares_diagnostics_engine.groups import GroupPublish
 from lares_diagnostics_engine.kinds import kind_for
 from lares_diagnostics_engine.reconcile import Measured, Plan
-from lares_diagnostics_engine.runner import NatsPublisher, publish_subjects
+from lares_diagnostics_engine.runner import NatsPublisher, check_delivery, publish_subjects
 from lares_diagnostics_engine.silence import (
     Channel,
     ChannelState,
@@ -573,7 +574,7 @@ def _plant_publish(severity: int) -> deviation.PlantPublish:
             min_shortfall_pct=15.0,
             window_days=5,
             min_window_fraction=0.8,
-            min_expected_kwh=7.5,
+            min_expected=7.5,
         ),
     )
 
@@ -650,7 +651,16 @@ def _deviation_fault(expectation: DeviationExpectation | None) -> Fault:
 _SITE = Site(
     location=Location(latitude=50.62598, longitude=6.02435),
     timezone="Europe/Berlin",
-    planes=(Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.435),),
+    planes=(
+        Plane(
+            key="West",
+            inverter_id=1,
+            inverter_serial="SN-1",
+            tilt=17.0,
+            azimuth=129.0,
+            kwp=6.435,
+        ),
+    ),
 )
 
 
@@ -682,6 +692,47 @@ def test_the_expectation_says_how_far_back_the_shape_can_be_read() -> None:
     assert forecast is not None and satellite is not None
     assert forecast.history == timedelta(days=90)
     assert satellite.history == timedelta(days=3 * 365)
+
+
+def _module_fault(target: Target) -> Fault:
+    return Fault(
+        name="pv_module_underperformance",
+        sentence="ein Modul liegt unter dem mittleren Modul seiner Fläche",
+        unit="× des erlaubten Fehlbetrags",
+        kind=MeasurementKind.DEVIATION,
+        parameters={
+            "window_days": 5,
+            "min_window_fraction": 0.8,
+            "min_shortfall_pct": 15,
+            "min_expected_wh": 500,
+        },
+        target=target,
+        expectation=DeviationExpectation.PLANE_MEDIAN,
+    )
+
+
+def test_the_plane_median_measures_modules_and_delivers_per_plane() -> None:
+    fault = _module_fault(Target(per_plane=True, name="Wechselrichter-{entity}.Anomalie"))
+    kind = kind_for(fault, _SITE)
+    assert kind is not None
+    check_delivery(fault, kind)
+    assert isinstance(kind.measure, partial)
+    assert kind.measure.func is plane_median.measure
+    assert kind.measure.keywords == {"site": _SITE}
+    # In days, ending on a measured recovery, as the planes do; read back
+    # as far as the module aggregate is kept.
+    assert kind.policy == deviation.YIELD_POLICY
+    assert kind.fold is deviation.fold_yield
+    assert kind.history == timedelta(days=365)
+    assert kind.payload is plane_median.payload
+
+
+def test_the_plane_median_on_the_plants_one_address_is_refused() -> None:
+    fault = _module_fault(Target(ga="15/4/11"))
+    kind = kind_for(fault, _SITE)
+    assert kind is not None
+    with pytest.raises(ValueError, match="per_plane target"):
+        check_delivery(fault, kind)
 
 
 def test_a_deviation_without_an_expectation_stays_the_room_shape() -> None:

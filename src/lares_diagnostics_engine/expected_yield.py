@@ -59,7 +59,7 @@ def write_expected_yield(
     rows = [
         {"plane": expected.plane, "day": day.date(), "expected_kwh": kwh}
         for expected in satellite_radiation_expectation(read, _SERIES_START, site, fault)
-        for day, kwh in expected.kwh.items()
+        for day, kwh in expected.by_day.items()
     ]
     with write.transaction():
         # The computed keys go over as two arrays, read back side by side.

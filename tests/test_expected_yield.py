@@ -22,8 +22,20 @@ location: {latitude: 50.626, longitude: 6.024}
 timezone: Europe/Berlin
 pv:
   planes:
-    West: {inverter_id: 1, tilt: 17, azimuth: 129, kwp: 6.435, ac_limit_kw: 3.68}
-    Ost: {inverter_id: 2, tilt: 17, azimuth: -51, kwp: 6.175, ac_limit_kw: 4.0}
+    West:
+      inverter_id: 1
+      inverter_serial: SN-1
+      tilt: 17
+      azimuth: 129
+      kwp: 6.435
+      ac_limit_kw: 3.68
+    East:
+      inverter_id: 2
+      inverter_serial: SN-2
+      tilt: 17
+      azimuth: -51
+      kwp: 6.175
+      ac_limit_kw: 4.0
 """
 
 _FAULTS = """
@@ -48,7 +60,7 @@ _REFERENCES = """
     references:
       West:
         performance_ratio: 0.73
-      Ost:
+      East:
         performance_ratio: 0.74
 """
 
@@ -142,15 +154,15 @@ def test_every_plane_gets_a_row_for_every_complete_day(tmp_path: Path, site: Sit
     assert [(row["plane"], row["day"]) for row in db.upserted] == [
         ("West", date(2026, 6, 20)),
         ("West", date(2026, 6, 21)),
-        ("Ost", date(2026, 6, 20)),
-        ("Ost", date(2026, 6, 21)),
+        ("East", date(2026, 6, 20)),
+        ("East", date(2026, 6, 21)),
     ]
     by_key = {(row["plane"], row["day"]): row["expected_kwh"] for row in db.upserted}
     # A dark day expects nothing; a bright noon expects kWh, and never more
     # than four hours at the inverter's limit.
     assert by_key["West", date(2026, 6, 21)] == 0.0
     assert 4.0 < by_key["West", date(2026, 6, 20)] <= 4 * 3.68
-    assert 4.0 < by_key["Ost", date(2026, 6, 20)] <= 4 * 4.0
+    assert 4.0 < by_key["East", date(2026, 6, 20)] <= 4 * 4.0
 
 
 def test_the_stored_expectation_is_the_one_the_fault_judges_by(
@@ -170,7 +182,7 @@ def test_the_stored_expectation_is_the_one_the_fault_judges_by(
     )
     assert db.upserted is not None
     assert {row["plane"]: row["expected_kwh"] for row in db.upserted} == {
-        expected.plane: expected.kwh[_JUNE_20] for expected in judged
+        expected.plane: expected.by_day[_JUNE_20] for expected in judged
     }
 
 
@@ -197,7 +209,7 @@ def test_the_whole_stored_series_is_read_and_what_it_no_longer_gives_is_deleted(
 
     assert db.read_from == datetime.min.replace(tzinfo=UTC)
     assert db.kept == {
-        "planes": ["West", "Ost"],
+        "planes": ["West", "East"],
         "days": [date(2026, 6, 20), date(2026, 6, 20)],
     }
 

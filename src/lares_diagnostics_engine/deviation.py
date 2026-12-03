@@ -94,6 +94,14 @@ decides the severity, the payload names them worst-first. Days are UTC
 days: nothing is produced across a UTC midnight at this latitude, so a
 local day holds the same yield and needs a timezone nobody has to agree
 on.
+
+A module against the median module of its plane is the same judgement
+over other numbers: both of them come off the portal's module aggregate,
+in the site's local days, and the modules roll up onto their plane's
+address rather than the plant's. That shape lives in `plane_median`; the
+comparison — judged days, level, observations, fold — is this module's,
+handed two numbers per subject and day in whatever unit the expectation
+counts in.
 """
 
 from __future__ import annotations
@@ -108,7 +116,7 @@ from zoneinfo import ZoneInfo
 
 from . import forecast_solar, satellite_radiation
 from .episodes import Entity, EpisodePolicy, EventKind, Observation, fold_observations
-from .faults import PERFORMANCE_RATIO, DeviationExpectation, Roles, Scope
+from .faults import PERFORMANCE_RATIO, DeviationExpectation, Roles, Scope, expectation_gate
 from .groups import group_plan
 from .logging_setup import get_logger
 from .plane_irradiance import Sky, effective_irradiance
@@ -537,16 +545,17 @@ def utc_day(moment: datetime) -> datetime:
 @dataclass(frozen=True, slots=True)
 class YieldDay:
     """One judged day of a subject: what it produced, and what the day's
-    declared expectation said it would, both in kWh."""
+    declared expectation said it would — both in the expectation's unit,
+    kWh of a plane or Wh of a module."""
 
     day: datetime
-    actual_kwh: float
-    expected_kwh: float
+    actual: float
+    expected: float
 
     @property
     def shortfall_pct(self) -> float:
         """How far under the expectation the day came in, in percent of it."""
-        return 100.0 * (1.0 - self.actual_kwh / self.expected_kwh)
+        return 100.0 * (1.0 - self.actual / self.expected)
 
 
 @dataclass(frozen=True, slots=True)
@@ -561,15 +570,14 @@ class YieldLevel:
 
 @dataclass(frozen=True, slots=True)
 class Expected:
-    """One subject of the shape, as its expectation sees it: the episode
-    subject, the plane it is (None where the expectation models the plant
-    as a whole), the inverters whose production is held against it, and
-    the kWh expected of it per UTC day."""
+    """One subject, as its expectation sees it: the episode subject, the
+    plane it is or lies on (None where the expectation models the plant as
+    a whole), and what is expected of it per day, in the expectation's
+    unit."""
 
     subject: str
     plane: str | None
-    inverter_ids: tuple[int, ...]
-    kwh: Mapping[datetime, float]
+    by_day: Mapping[datetime, float]
 
 
 class ExpectedOf(Protocol):
@@ -618,15 +626,20 @@ class YieldState:
 
     `levels` is every level of the window, oldest first: the fold reads
     whether a recovery was actually measured, and the run record the level
-    at the frontier.
+    at the frontier. `name` is what a human calls a subject that is not a
+    plane: a module's portal name. `retired` marks a subject nothing will
+    ever be measured of again — a module another module of its plane took
+    the place of — whose episode ends instead of being held for data.
     """
 
     subject: str
     plane: str | None
+    name: str | None = None
+    retired: bool = False
     judged_days: int = 0
     day: datetime | None = None
-    actual_kwh: float | None = None
-    expected_kwh: float | None = None
+    actual: float | None = None
+    expected: float | None = None
     shortfall_pct: float | None = None
     mean_shortfall_pct: float | None = None
     short_since: datetime | None = None
@@ -674,12 +687,37 @@ def day_frontier(
     The earlier of the two days wins, so no hour can hand out a day the
     aggregate has not closed.
     """
-    complete = utc_day(newest) - DAY
+    return held_back(
+        utc_day(newest) - DAY,
+        newest,
+        timezone=timezone,
+        judge_after_local_hour=judge_after_local_hour,
+    )
+
+
+def local_day(moment: datetime, timezone: ZoneInfo) -> datetime:
+    """The site's local day a moment falls in, keyed by its date at
+    midnight UTC — the key every day of the daily-yield shape carries."""
+    local = moment.astimezone(timezone)
+    return datetime(local.year, local.month, local.day, tzinfo=UTC)
+
+
+def held_back(
+    complete: datetime,
+    newest: datetime,
+    *,
+    timezone: ZoneInfo,
+    judge_after_local_hour: float | None,
+) -> datetime:
+    """The newest complete day, held back where the fault declares a local
+    hour: yesterday counts only once the aggregate's clock, read in the
+    site's timezone, has passed that hour of the following day. The earlier
+    of the two wins, so no hour hands out a day the aggregate has not
+    closed."""
     if judge_after_local_hour is None:
         return complete
-    local = newest.astimezone(timezone) - timedelta(hours=judge_after_local_hour)
-    passed = datetime(local.year, local.month, local.day, tzinfo=UTC) - DAY
-    return min(complete, passed)
+    held = newest.astimezone(timezone) - timedelta(hours=judge_after_local_hour)
+    return min(complete, local_day(held, timezone) - DAY)
 
 
 def hourly_closes(
@@ -773,6 +811,14 @@ def inverter_yields(
     }
 
 
+def inverters_of(expected: Expected, site: Site) -> tuple[int, ...]:
+    """The inverters whose production is held against a subject: its own
+    plane's, or every plane's for one that models the plant as a whole."""
+    return tuple(
+        plane.inverter_id for plane in site.planes if expected.plane in (None, plane.key)
+    )
+
+
 def daily_yield(
     yields: Mapping[int, InverterYield], inverter_ids: Iterable[int] | None = None
 ) -> dict[datetime, float]:
@@ -844,7 +890,7 @@ def daily_energy(curve: Sequence[tuple[datetime, float]]) -> dict[datetime, floa
 def forecast_solar_expectation(
     conn: psycopg.Connection[DictRow],
     window_start: datetime,
-    site: Site,
+    _site: Site,
     _fault: Fault,
     /,
 ) -> list[Expected]:
@@ -853,10 +899,7 @@ def forecast_solar_expectation(
     the one subject is the plant and every inverter counts towards it."""
     return [
         Expected(
-            subject=PLANT,
-            plane=None,
-            inverter_ids=tuple(plane.inverter_id for plane in site.planes),
-            kwh=daily_energy(forecast_curve(conn, window_start)),
+            subject=PLANT, plane=None, by_day=daily_energy(forecast_curve(conn, window_start))
         )
     ]
 
@@ -953,8 +996,7 @@ def satellite_radiation_expectation(
         Expected(
             subject=entity_slug(plane.key),
             plane=plane.key,
-            inverter_ids=(plane.inverter_id,),
-            kwh=plane_expected_kwh(
+            by_day=plane_expected_kwh(
                 hours,
                 plane=plane,
                 location=site.location,
@@ -1016,13 +1058,18 @@ EXPECTATIONS: Mapping[DeviationExpectation, Expectation] = {
 }
 
 
+def expectation_named(fault: Fault) -> DeviationExpectation:
+    """The expectation a daily-yield fault names. The named expectation is
+    what routed the fault into the shape at all; this is the measurement's
+    side of the same contract."""
+    if fault.expectation is None:
+        raise ValueError(f"fault {fault.name}: the daily-yield shape needs a named expectation")
+    return fault.expectation
+
+
 def expectation_of(fault: Fault) -> Expectation:
     """The expectation a daily-yield fault names, resolved."""
-    if fault.expectation is None:
-        # The named expectation is what routed the fault here at all; this
-        # is the measurement's side of the same contract.
-        raise ValueError(f"fault {fault.name}: the daily-yield shape needs a named expectation")
-    expectation = EXPECTATIONS.get(fault.expectation)
+    expectation = EXPECTATIONS.get(expectation_named(fault))
     if expectation is None:
         # A name the schema accepts but nobody wrote a provider for: it
         # fails its own fault loudly rather than reporting a quiet plant.
@@ -1037,22 +1084,23 @@ class YieldRule:
     """What a daily-yield fault declares as short: the level a subject may
     not reach, the trailing window the level is a mean over and how much
     of it must be judged, and the gate below which a day expected too
-    little to be judged at all."""
+    little to be judged at all — in the expectation's unit."""
 
     min_shortfall_pct: float
     window_days: int
     min_window_fraction: float
-    min_expected_kwh: float
+    min_expected: float
 
     @classmethod
     def of(cls, fault: Fault) -> YieldRule:
         """The fault's parameters, all four of which the loader required —
         the gate under the name the fault's expectation gives it."""
+        gate = expectation_gate(expectation_named(fault))
         return cls(
             min_shortfall_pct=float(fault.parameters["min_shortfall_pct"]),
             window_days=int(fault.parameters["window_days"]),
             min_window_fraction=float(fault.parameters["min_window_fraction"]),
-            min_expected_kwh=float(fault.parameters["min_expected_kwh"]),
+            min_expected=float(fault.parameters[gate]),
         )
 
     @property
@@ -1067,7 +1115,7 @@ def judged_days(
     actual: Mapping[datetime, float],
     expected: Mapping[datetime, float],
     *,
-    min_expected_kwh: float,
+    min_expected: float,
     frontier: datetime,
 ) -> list[YieldDay]:
     """The complete days both sides know about that expected enough for a
@@ -1076,9 +1124,9 @@ def judged_days(
     day but an unjudged one, and is left out rather than scored.
     """
     return [
-        YieldDay(day=day, actual_kwh=actual[day], expected_kwh=expected[day])
+        YieldDay(day=day, actual=actual[day], expected=expected[day])
         for day in sorted(expected)
-        if day <= frontier and day in actual and expected[day] >= min_expected_kwh
+        if day <= frontier and day in actual and expected[day] >= min_expected
     ]
 
 
@@ -1164,8 +1212,8 @@ def classify_yield(
     return replace(
         state,
         day=latest.day,
-        actual_kwh=latest.actual_kwh,
-        expected_kwh=latest.expected_kwh,
+        actual=latest.actual,
+        expected=latest.expected,
         shortfall_pct=latest.shortfall_pct,
         mean_shortfall_pct=on_latest.mean_shortfall_pct if on_latest else None,
         short_since=short_since,
@@ -1199,9 +1247,7 @@ def judge(
     Days before `since` only fill the trailing windows of the days from it
     on: they carry no level and no observation of their own, so the first
     day of a window is judged on as much past as the last."""
-    days = judged_days(
-        actual, expected.kwh, min_expected_kwh=rule.min_expected_kwh, frontier=frontier
-    )
+    days = judged_days(actual, expected.by_day, min_expected=rule.min_expected, frontier=frontier)
     levels = yield_levels(days, rule)
     if since is not None:
         levels = [level for level in levels if level.day >= since]
@@ -1257,7 +1303,7 @@ def measure_yield(
     judged = {
         expected.subject: judge(
             expected,
-            daily_yield(yields, expected.inverter_ids),
+            daily_yield(yields, inverters_of(expected, site)),
             rule,
             window.frontier,
             since=window.start,
@@ -1278,7 +1324,7 @@ def measure_yield(
             "subjects": {
                 subject: {
                     "judged_days": state.judged_days,
-                    "mean_shortfall_pct": _level_at(state, window.frontier),
+                    "mean_shortfall_pct": level_at(state, window.frontier),
                     "short_since": state.short_since.isoformat() if state.short_since else None,
                 }
                 for subject, state in states.items()
@@ -1296,7 +1342,7 @@ def measure_yield(
     )
 
 
-def _level_at(state: YieldState, frontier: datetime) -> float | None:
+def level_at(state: YieldState, frontier: datetime) -> float | None:
     """The subject's level on the frontier day itself, if it has one."""
     if state.levels and state.levels[-1].day == frontier:
         return round(state.levels[-1].mean_shortfall_pct, 1)
@@ -1323,7 +1369,8 @@ def fold_yield(
     those levels are below the line by construction, or they would be
     observations of it. The end is then dated on the level that completed
     the recovery — the pipeline's own date where every day was judged, and
-    not a day inside the stretch nobody could judge.
+    not a day inside the stretch nobody could judge. A retired subject
+    keeps the pipeline's end: no recovery will ever be measured of it.
     """
     episodes = fold_observations(
         fault_name, measured.observations, history_scores, YIELD_POLICY, frontier
@@ -1338,6 +1385,9 @@ def fold_yield(
         if episode.ended_at is None or latest[episode.subject] is not episode:
             return episode
         state = measured.states.get(episode.subject)
+        if state is not None and state.retired:
+            # Nothing will be measured of it again: the pipeline's own end.
+            return episode
         levels = state.levels if state else ()
         quiet = [level.day for level in levels if level.day > episode.last_seen_at]
         if len(quiet) <= YIELD_POLICY.quiet_runs:
@@ -1394,8 +1444,8 @@ def report_for(
         plane=state.plane,
         severity=severity,
         day=state.day,
-        actual_kwh=state.actual_kwh,
-        expected_kwh=state.expected_kwh,
+        actual_kwh=state.actual,
+        expected_kwh=state.expected,
         shortfall_pct=state.shortfall_pct,
         mean_shortfall_pct=state.mean_shortfall_pct,
         short_since=state.short_since,

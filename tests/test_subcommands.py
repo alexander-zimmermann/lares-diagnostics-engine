@@ -77,7 +77,7 @@ location: {latitude: 50.626, longitude: 6.024}
 timezone: Europe/Berlin
 pv:
   planes:
-    West: {inverter_id: 1, tilt: 17, azimuth: 129, kwp: 6.435}
+    West: {inverter_id: 1, inverter_serial: SN-1, tilt: 17, azimuth: 129, kwp: 6.435}
 """
 
 

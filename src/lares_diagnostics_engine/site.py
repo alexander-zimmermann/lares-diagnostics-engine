@@ -9,8 +9,10 @@ this loader validates it against the bundled JSON Schema and freezes it
 into dataclasses, so a bad edit fails at load with an error naming the
 field, never at runtime in the cluster.
 
-A plane is keyed by its name as the anomaly addresses carry it (`West`,
-`Ost`), so the key travels into payloads and writer rules unchanged. A
+A plane is keyed by its name on the code side (`West`, `East`), so the key
+travels into subjects, payloads and references unchanged; where the
+house's catalog names call it otherwise (`Ost`), the plane says so in
+`catalog_name`, and a per-plane address is found by that. A
 room is keyed the way its catalog names carry it (`EG.Flur`), the key a
 fault's rooms name it by.
 """
@@ -25,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .declared import SCHEMAS, load_declared
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
 _SCHEMA_PATH = SCHEMAS / "site.schema.json"
@@ -50,7 +52,11 @@ class HorizonSector:
 
 @dataclass(frozen=True, slots=True)
 class Plane:
-    """One roof plane: the inverter it feeds, its orientation in the
+    """One roof plane, under the name its addresses carry in the catalog
+    (the key, unless `catalog_name` says otherwise): the inverter it feeds
+    — by its modbus id, which
+    keys its counters, and by its serial as the portal reports it, which
+    is how a module names the plane it lies on — its orientation in the
     Open-Meteo convention (0 south, negative east, positive west) and its
     rated peak power in kWp — the most the plane can physically make in an
     hour, which is what a counter rise is bounded by. `ac_limit_kw` is the
@@ -59,11 +65,18 @@ class Plane:
 
     key: str
     inverter_id: int
+    inverter_serial: str
     tilt: float
     azimuth: float
     kwp: float
     ac_limit_kw: float | None = None
     horizon: tuple[HorizonSector, ...] = ()
+    catalog_name: str = ""
+
+    def __post_init__(self) -> None:
+        # Where nothing else is declared, the catalog names the plane by its key.
+        if not self.catalog_name:
+            object.__setattr__(self, "catalog_name", self.key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +110,9 @@ class Site:
         planes = tuple(
             Plane(
                 key=key,
+                catalog_name=raw.get("catalog_name", key),
                 inverter_id=raw["inverter_id"],
+                inverter_serial=raw["inverter_serial"],
                 tilt=raw["tilt"],
                 azimuth=raw["azimuth"],
                 kwp=raw["kwp"],
@@ -114,16 +129,13 @@ class Site:
                         f"{path}: pv.planes.{plane.key}.horizon: the sector from "
                         f"{sector.azimuth_from:g} to {sector.azimuth_to:g} runs backwards"
                     )
-        by_inverter: dict[int, Plane] = {}
-        for plane in planes:
-            # A counter belongs to one inverter; two planes claiming it
-            # would count the same rises twice.
-            if (other := by_inverter.get(plane.inverter_id)) is not None:
-                raise ValueError(
-                    f"{path}: pv.planes: inverter {plane.inverter_id} is claimed by both "
-                    f"{other.key!r} and {plane.key!r}"
-                )
-            by_inverter[plane.inverter_id] = plane
+        # A counter belongs to one inverter, and a module names its plane by
+        # the inverter's serial: two planes claiming either would count the
+        # same rises twice, or put one inverter's modules on both. Two planes
+        # under one catalog name would render to one address.
+        _claimed_once(path, planes, "inverter", lambda plane: plane.inverter_id)
+        _claimed_once(path, planes, "inverter serial", lambda plane: plane.inverter_serial)
+        _claimed_once(path, planes, "catalog name", lambda plane: plane.catalog_name)
         return cls(
             location=Location(
                 latitude=data["location"]["latitude"],
@@ -138,3 +150,17 @@ class Site:
                 }
             ),
         )
+
+
+def _claimed_once(
+    path: Path, planes: tuple[Plane, ...], what: str, of: Callable[[Plane], object]
+) -> None:
+    """That no two planes claim the same `of`."""
+    claimed: dict[object, Plane] = {}
+    for plane in planes:
+        if (other := claimed.get(of(plane))) is not None:
+            raise ValueError(
+                f"{path}: pv.planes: {what} {of(plane)} is claimed by both "
+                f"{other.key!r} and {plane.key!r}"
+            )
+        claimed[of(plane)] = plane
