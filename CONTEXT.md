@@ -82,13 +82,15 @@ and named as the SolarEdge portal names it. A module is judged only
 against the median module of its own plane, on the site's local days —
 the portal's Wh-today resets at local midnight.
 
-A module that was replaced is **retired**: its plane reported a whole
-window of days without it, and a module with a serial of its own first
-reported on the plane after its last day — its successor, a new module.
-Nothing will ever be measured of the old one again, so its episode ends
-instead of being held as dataless. A module that only fell silent, with
-nobody taking its place, is held: a dead optimizer may stop reporting at
-all.
+A module that was replaced is **retired**: the portal has not listed it
+through a whole window of days, and a module with a serial of its own was
+first listed on its plane on or after its last day — its successor, a new
+module. Nothing will ever be measured of the old one again, so its
+episode ends instead of being held as dataless. A module that only fell
+silent, with nobody taking its place, is held: a dead optimizer may stop
+reporting at all. Which plane a module lies on is read off its listing
+too, so a module silent for longer than a run reads still counts on its
+plane's address.
 
 _Avoid_: panel, optimizer.
 

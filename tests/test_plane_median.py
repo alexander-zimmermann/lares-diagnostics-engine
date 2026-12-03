@@ -21,6 +21,7 @@ from lares_diagnostics_engine.episode_store import OpenEpisodeRow
 from lares_diagnostics_engine.episodes import Episode
 from lares_diagnostics_engine.faults import parse_entry
 from lares_diagnostics_engine.plane_median import (
+    Listing,
     ModuleDay,
     PlanePublish,
     frontier,
@@ -87,8 +88,45 @@ def _with(days: list[ModuleDay], serial: str, wh_of: dict[int, float]) -> list[M
     ]
 
 
-def _measure(days: list[ModuleDay], *, frontier: int) -> Measured[YieldState]:
-    return measure_days(days, _PLANES, _RULE, frontier=_day(frontier), since=_day(0), open_rows=())
+def _listings(
+    days: list[ModuleDay], *extra: Listing, first_day: datetime | None = None
+) -> list[Listing]:
+    """How long the portal listed each module of the days, as the aggregate
+    would say — from `first_day` where the module was there before the
+    fixture begins — with the extra listings laid over them."""
+    by_serial: dict[str, list[ModuleDay]] = {}
+    for d in sorted(days, key=lambda d: d.day):
+        by_serial.setdefault(d.serial, []).append(d)
+    listed = {
+        serial: Listing(
+            serial=serial,
+            first_day=first_day or ds[0].day,
+            last_day=ds[-1].day,
+            inverter_serial=ds[-1].inverter_serial,
+            name=ds[-1].name,
+        )
+        for serial, ds in by_serial.items()
+    }
+    listed |= {listing.serial: listing for listing in extra}
+    return list(listed.values())
+
+
+def _measure(
+    days: list[ModuleDay],
+    *,
+    frontier: int,
+    listings: list[Listing] | None = None,
+    open_rows: tuple[OpenEpisodeRow, ...] | list[OpenEpisodeRow] = (),
+) -> Measured[YieldState]:
+    return measure_days(
+        days,
+        _listings(days) if listings is None else listings,
+        _PLANES,
+        _RULE,
+        frontier=_day(frontier),
+        since=_day(0),
+        open_rows=open_rows,
+    )
 
 
 # Twenty healthy modules on the west plane from four days before the window
@@ -128,6 +166,17 @@ _OST = _plane_days("O", "7E0A-O", modules=21, days=range(-4, 10), wh=3000.0)
 
 
 class TestThePlanesStayApart:
+    def test_a_module_that_moved_is_held_against_the_plane_it_lay_on_each_day(self) -> None:
+        # W05 was rewired from the west inverter to the east one on day 5.
+        moved = [d for d in _WEST + _OST if d.serial != "W05"] + [
+            ModuleDay("W05", "W.1.5", "7E0A-W" if n < 5 else "7E0A-O", _day(n), wh)
+            for n in range(-4, 10)
+            for wh in ((1000.0 if n < 5 else 3000.0),)
+        ]
+        measured = _measure(moved, frontier=9)
+        assert measured.observations == ()
+        assert measured.states["W05"].plane == "Ost"
+
     def test_a_module_of_the_other_plane_never_enters_the_median(self) -> None:
         measured = _measure(_WEST + _OST, frontier=9)
         assert measured.states["W00"].expected == 1000.0
@@ -168,8 +217,9 @@ class TestWhatTheSiteAndThePortalDisagreeOn:
         ]
         measured = _measure(swapped, frontier=12)
         assert measured.record["dataless_planes"] == ["West", "Ost"]
-        assert "W00" in measured.dataless
-        assert measured.states["W00"].retired is False
+        # Its modules lie on no plane the site declares: not judged at all.
+        assert "W00" in measured.record["unplaced"]
+        assert "W00" not in measured.states
 
     def test_a_module_on_an_inverter_the_site_does_not_declare_is_named(self) -> None:
         stray = _plane_days("X", "7E0A-X", modules=1, days=range(0, 10))
@@ -248,11 +298,13 @@ _FAULT = parse_entry(
 
 
 def _plan(
-    days: list[ModuleDay], open_rows: list[OpenEpisodeRow], *, frontier: int
+    days: list[ModuleDay],
+    open_rows: list[OpenEpisodeRow],
+    *,
+    frontier: int,
+    listings: list[Listing] | None = None,
 ) -> Plan[PlanePublish]:
-    measured = measure_days(
-        days, _PLANES, _RULE, frontier=_day(frontier), since=_day(0), open_rows=open_rows
-    )
+    measured = _measure(days, frontier=frontier, listings=listings, open_rows=open_rows)
     episodes = fold_yield(_FAULT.name, measured, open_rows, (), _day(frontier))
     return plan(
         episodes=episodes,
@@ -335,11 +387,35 @@ class TestThePlanesPublish:
         result = _plan(dead + _OST, [], frontier=1)
         assert [p.entity for p in result.publishes] == ["west"]
 
-    def test_a_module_this_run_did_not_read_is_left_as_it_stands(self) -> None:
+    def test_a_module_the_aggregate_never_listed_is_left_as_it_stands(self) -> None:
         # Its plane cannot be told: the row is neither closed nor published.
         result = _plan(_WEST + _OST, [OpenEpisodeRow(9, "Z42", 2)], frontier=9)
         assert result.publishes == ()
         assert result.orphan_closes == ()
+
+    def test_a_module_silent_since_before_the_window_still_holds_its_plane(self) -> None:
+        # W07 fell silent long before anything this run reads its days from;
+        # W03 recovering must not clear the west while W07's row stands.
+        w07 = Listing("W07", _day(-300), _day(-40), "7E0A-W", "W.1.7")
+        days = [d for d in _WEST if d.serial != "W07"]
+        rows = [OpenEpisodeRow(1, "W07", 3), OpenEpisodeRow(2, "W03", 2)]
+        result = _plan(days, rows, frontier=9, listings=_listings(days, w07, first_day=_day(-300)))
+        (publish,) = result.publishes
+        assert publish.severity == 3
+        assert [m["module"] for m in payload(publish)["modules"]] == ["W07"]
+        assert result.stale_opens == ("W07",)
+
+    def test_a_module_replaced_long_after_it_fell_silent_ends(self) -> None:
+        w07 = Listing("W07", _day(-300), _day(-40), "7E0A-W", "W.1.7")
+        w99 = Listing("W99", _day(6), _day(9), "7E0A-W", "W.1.7")
+        days = [d for d in _WEST if d.serial != "W07"] + [
+            ModuleDay("W99", "W.1.7", "7E0A-W", _day(n), 1000.0) for n in range(6, 10)
+        ]
+        listings = _listings(days, w07, w99, first_day=_day(-300))
+        result = _plan(days, [OpenEpisodeRow(1, "W07", 2)], frontier=9, listings=listings)
+        assert result.orphan_closes == ((1, _day(9)),)
+        (publish,) = result.publishes
+        assert publish.severity == 0
 
 
 _BERLIN = ZoneInfo("Europe/Berlin")
@@ -411,20 +487,27 @@ class TestTheFrontierIsTheModuleAggregates:
 
 
 class _ModuleAggregate:
-    """The module aggregate's day maxima as the reader groups them, and
-    what the reader asked for."""
+    """The module aggregate as its two readers group it — day maxima per
+    local day, and each module's listing — and what the day reader asked
+    for."""
 
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self._rows = rows
+    def __init__(self, days: list[dict[str, Any]], listings: list[dict[str, Any]]) -> None:
+        self._days = days
+        self._listings = listings
+        self._answer: list[dict[str, Any]] = []
         self.params: dict[str, Any] = {}
 
-    def execute(self, sql: str, params: dict[str, Any]) -> _ModuleAggregate:
+    def execute(self, sql: str, params: dict[str, Any] | None = None) -> _ModuleAggregate:
         assert "solaredge_module_1h" in sql
-        self.params = params
+        if "min(bucket)" in sql:
+            self._answer = self._listings
+        else:
+            self.params = params or {}
+            self._answer = self._days
         return self
 
     def fetchall(self) -> list[dict[str, Any]]:
-        return self._rows
+        return self._answer
 
 
 class TestTheMeasurementReadsLocalDays:
@@ -440,7 +523,19 @@ class TestTheMeasurementReadsLocalDays:
             for m in range(20)
             for n in range(-4, 2)
         ]
-        db = _ModuleAggregate(rows)
+        listings = [
+            {
+                "serial": f"W{m:02d}",
+                # The first and last buckets, as timestamps: 23:00 UTC is
+                # already the next day in Berlin.
+                "first_seen": datetime(2026, 5, 27, 23, 0, tzinfo=UTC),
+                "last_seen": datetime(2026, 6, 2, 21, 0, tzinfo=UTC),
+                "inverter_serial": "7E0A-W",
+                "name": f"W.1.{m}",
+            }
+            for m in range(20)
+        ]
+        db = _ModuleAggregate(rows, listings)
         window = Window(start=_day(0), frontier=_day(1), policy=YIELD_POLICY)
         measured = measure(
             cast("psycopg.Connection[DictRow]", db), _FAULT, window, (), site=_SITE

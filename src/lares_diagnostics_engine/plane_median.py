@@ -55,7 +55,7 @@ from .reconcile import Measured
 from .slug import entity_slug
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     import psycopg
     from psycopg.rows import DictRow
@@ -117,37 +117,60 @@ class ModuleDay:
 
 
 @dataclass(frozen=True, slots=True)
+class Listing:
+    """How long the portal has listed a module, over all the aggregate
+    keeps: its first and last local day — with or without energy — and the
+    inverter serial and name it reported last. Where a module lies now,
+    and whether another took its place, is read off this, not off the
+    days a run judges."""
+
+    serial: str
+    first_day: datetime
+    last_day: datetime
+    inverter_serial: str | None
+    name: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class Module:
-    """One module of a plane: its days, and its plane's median on each."""
+    """One module on the plane it lies on now: its days, and on each the
+    median of the plane it reported that day."""
 
     serial: str
     name: str | None
     plane: str
     actual: dict[datetime, float]
-    median: dict[datetime, float]
+    expected: dict[datetime, float]
 
 
 @dataclass(frozen=True, slots=True)
 class Plant:
     """The plant as the portal reported it, held against the site: the
-    modules on each plane, and the modules whose newest day names an
-    inverter no plane declares."""
+    modules on the planes, the days each plane reported, and the modules
+    whose newest day names an inverter no plane declares."""
 
     modules: tuple[Module, ...]
+    reported: Mapping[str, frozenset[datetime]]
     unplaced: tuple[str, ...]
 
 
-def plant_of(days: Iterable[ModuleDay], planes: Sequence[Plane]) -> Plant:
-    """Every module that reported a plane's inverter serial, with its day
-    maxima and its plane's median on every day the plane reported. A
-    module's own day counts towards its plane's median on that day, and a
-    module lies on the plane its newest such day reported."""
+def plant_of(
+    days: Iterable[ModuleDay],
+    listings: Iterable[Listing],
+    planes: Sequence[Plane],
+    *,
+    held: Iterable[str],
+) -> Plant:
+    """Every module with a day here or a row `held` open, on the plane its
+    listing names now, with its day maxima and, on each day, the median of
+    the plane it reported that day — its own day counted in. A module that
+    moved between inverters is held against each plane on its own days."""
     plane_by_serial: dict[str | None, str] = {
         plane.inverter_serial: plane.key for plane in planes
     }
     by_plane_day: dict[tuple[str, datetime], list[float]] = defaultdict(list)
     actual: dict[str, dict[datetime, float]] = defaultdict(dict)
-    placed: dict[str, tuple[str, ModuleDay]] = {}
+    lay_on: dict[str, dict[datetime, str]] = defaultdict(dict)
     newest: dict[str, ModuleDay] = {}
     for reported in sorted(days, key=lambda d: d.day):
         newest[reported.serial] = reported
@@ -156,21 +179,31 @@ def plant_of(days: Iterable[ModuleDay], planes: Sequence[Plane]) -> Plant:
             continue
         by_plane_day[(plane, reported.day)].append(reported.wh)
         actual[reported.serial][reported.day] = reported.wh
-        placed[reported.serial] = (plane, reported)
-    medians: dict[str, dict[datetime, float]] = defaultdict(dict)
-    for (plane, day), values in by_plane_day.items():
-        medians[plane][day] = median(values)
-    return Plant(
-        modules=tuple(
+        lay_on[reported.serial][reported.day] = plane
+    medians = {key: median(values) for key, values in by_plane_day.items()}
+    wanted = set(newest) | set(held)
+    modules = []
+    for listing in sorted(listings, key=lambda listed: listed.serial):
+        plane = plane_by_serial.get(listing.inverter_serial)
+        if listing.serial not in wanted or plane is None:
+            continue
+        modules.append(
             Module(
-                serial=serial,
-                name=last.name,
+                serial=listing.serial,
+                name=listing.name,
                 plane=plane,
-                actual=actual[serial],
-                median=medians[plane],
+                actual=actual[listing.serial],
+                expected={
+                    day: medians[(on, day)] for day, on in lay_on[listing.serial].items()
+                },
             )
-            for serial, (plane, last) in sorted(placed.items())
-        ),
+        )
+    reported_days: dict[str, set[datetime]] = defaultdict(set)
+    for plane, day in by_plane_day:
+        reported_days[plane].add(day)
+    return Plant(
+        modules=tuple(modules),
+        reported={plane: frozenset(days) for plane, days in reported_days.items()},
         unplaced=tuple(
             serial
             for serial, last in sorted(newest.items())
@@ -212,6 +245,33 @@ def module_days(
     ]
 
 
+def module_listings(conn: psycopg.Connection[DictRow], timezone: ZoneInfo) -> list[Listing]:
+    """Every module the aggregate holds, with the first and last local day
+    it was listed on and what its newest bucket reported — one row per
+    module over everything the aggregate keeps."""
+    rows = conn.execute(
+        """
+        SELECT serial,
+               min(bucket) AS first_seen,
+               max(bucket) AS last_seen,
+               last(inverter_serial_last, bucket) AS inverter_serial,
+               last(name_last, bucket) AS name
+        FROM solaredge_module_1h
+        GROUP BY serial
+        """
+    ).fetchall()
+    return [
+        Listing(
+            serial=row["serial"],
+            first_day=local_day(row["first_seen"], timezone),
+            last_day=local_day(row["last_seen"], timezone),
+            inverter_serial=row["inverter_serial"],
+            name=row["name"],
+        )
+        for row in rows
+    ]
+
+
 def in_window(days: Iterable[datetime], frontier: datetime, rule: YieldRule) -> bool:
     """Whether any of the days lies in the trailing window up to the
     frontier — the stretch a level is read off."""
@@ -219,16 +279,20 @@ def in_window(days: Iterable[datetime], frontier: datetime, rule: YieldRule) -> 
     return any(since < day <= frontier for day in days)
 
 
-def retired(module: Module, plane: Sequence[Module], frontier: datetime, rule: YieldRule) -> bool:
-    """Whether the module was replaced: its plane reported through the
-    trailing window without it, and a module of the same plane first
-    reported after its last day — its successor, a module of its own. A
-    module that only fell silent, with nobody taking its place, is a
-    broken optimizer as likely as a removed one, and stays held."""
-    if not in_window(module.median, frontier, rule) or in_window(module.actual, frontier, rule):
+def retired(
+    listing: Listing, plane_mates: Iterable[Listing], frontier: datetime, rule: YieldRule
+) -> bool:
+    """Whether the module was replaced: the portal has not listed it at all
+    through the trailing window, and a module of the same plane was first
+    listed on or after its last day — its successor, a module of its own.
+    A module that only fell silent, with nobody taking its place, is a
+    broken optimizer as likely as a removed one, and stays held; so does
+    one still listed without energy."""
+    if in_window((listing.last_day,), frontier, rule) or listing.last_day > frontier:
         return False
-    gone = max(module.actual)
-    return any(min(other.actual) > gone for other in plane if other is not module)
+    return any(
+        mate.first_day >= listing.last_day for mate in plane_mates if mate is not listing
+    )
 
 
 def measure(
@@ -241,15 +305,16 @@ def measure(
 ) -> Measured[YieldState]:
     """The shape's measurement: the module days off the aggregate, from
     far enough before the window that its first day has a level like its
-    last, judged against their planes' medians. A plane no module reports
-    is warned about on every run: its modules cannot be judged, and their
-    episodes are held."""
+    last, and every module's listing, judged against their planes'
+    medians. A plane no module reports is warned about on every run: its
+    modules cannot be judged, and their episodes are held."""
     rule = YieldRule.of(fault)
     timezone = ZoneInfo(site.timezone)
     first = window.start - rule.window_days * DAY
     read_from = datetime(first.year, first.month, first.day, tzinfo=timezone)
     measured = measure_days(
         module_days(conn, read_from, timezone),
+        module_listings(conn, timezone),
         site.planes,
         rule,
         frontier=window.frontier,
@@ -276,6 +341,7 @@ def _module_record(state: YieldState, frontier: datetime) -> dict[str, Any]:
 
 def measure_days(
     days: Iterable[ModuleDay],
+    listings: Iterable[Listing],
     planes: Sequence[Plane],
     rule: YieldRule,
     *,
@@ -286,17 +352,20 @@ def measure_days(
     """The shape's whole measurement over the module days it read: every
     module against its plane's median, judged by the fault's rule. A
     module without a level at the frontier is dataless — unless it was
-    replaced, when nothing will ever vindicate the hold. A plane no module
-    reported in the trailing window is dataless itself: none of its
-    modules can be judged."""
-    plant = plant_of(days, planes)
-    by_plane: dict[str, list[Module]] = defaultdict(list)
+    replaced, when nothing will ever vindicate the hold. A module with a
+    row open but no day here still counts, on the plane its listing names,
+    so its plane's address keeps carrying it. A plane no module reported
+    in the trailing window is dataless itself: none of its modules can be
+    judged."""
+    listed = {listing.serial: listing for listing in listings}
+    plant = plant_of(days, listed.values(), planes, held=(row.subject for row in open_rows))
+    mates: dict[str, list[Listing]] = defaultdict(list)
     for module in plant.modules:
-        by_plane[module.plane].append(module)
+        mates[module.plane].append(listed[module.serial])
     judged: dict[str, Judged] = {}
     for module in plant.modules:
         result = judge(
-            Expected(subject=module.serial, plane=module.plane, by_day=module.median),
+            Expected(subject=module.serial, plane=module.plane, by_day=module.expected),
             module.actual,
             rule,
             frontier,
@@ -305,15 +374,10 @@ def measure_days(
         state = replace(
             result.state,
             name=module.name,
-            retired=retired(module, by_plane[module.plane], frontier, rule),
+            retired=retired(listed[module.serial], mates[module.plane], frontier, rule),
         )
         judged[module.serial] = replace(result, state=state)
     replaced = {serial for serial, result in judged.items() if result.state.retired}
-    reporting = {
-        plane
-        for plane, modules in by_plane.items()
-        if in_window(modules[0].median, frontier, rule)
-    }
     return Measured(
         states={serial: result.state for serial, result in judged.items()},
         observations=tuple(o for result in judged.values() for o in result.observations),
@@ -332,7 +396,11 @@ def measure_days(
                 for serial, result in judged.items()
             },
             "retired": sorted(replaced),
-            "dataless_planes": [plane.key for plane in planes if plane.key not in reporting],
+            "dataless_planes": [
+                plane.key
+                for plane in planes
+                if not in_window(plant.reported.get(plane.key, ()), frontier, rule)
+            ],
             "unplaced": list(plant.unplaced),
         },
         labels={m.serial: m.name for m in plant.modules if m.name is not None},
@@ -416,11 +484,11 @@ def plan(
     the plane's address carries the worst of them, and it is re-published
     whenever that tier or the set of short modules on it moves.
 
-    The plane a module lies on is what this run read of it. A stored row
-    of a module the run did not read at all — a portal dark for longer
-    than the run looks back, a module on an inverter the site no longer
-    declares — cannot be put on a plane, so it is left as it stands:
-    neither closed nor published, never guessed onto an address."""
+    The plane a module lies on is the one its listing names. A stored row
+    of a module the aggregate no longer lists, or of one on an inverter
+    the site does not declare, cannot be put on a plane, so it is left as
+    it stands: neither closed nor published, never guessed onto an
+    address."""
     rule = YieldRule.of(fault)
     planes = {
         subject: state.plane
