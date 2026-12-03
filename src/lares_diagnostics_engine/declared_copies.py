@@ -1,7 +1,8 @@
 """Declared copies: what the site file and the fault list declare, copied
 into the database so a panel or the MCP bridge can join on it.
 
-`pv_planes` holds one row per plane of the site, `fault_references` one
+`pv_planes` holds one row per plane of the site, under its key and with
+the name its addresses carry (`catalog_name`), `fault_references` one
 row per declared reference of every fault — dormant ones too, they declare
 as much as the others. A detect-faults run rewrites both before any fault
 measures and deletes what is no longer declared, so the tables never hold
@@ -37,6 +38,7 @@ def write_declared_copies(
     planes = [
         {
             "plane": plane.key,
+            "catalog_name": plane.catalog_name,
             "inverter_id": plane.inverter_id,
             "inverter_serial": plane.inverter_serial,
             "tilt": plane.tilt,
@@ -69,22 +71,26 @@ def _write_planes(conn: psycopg.Connection[DictRow], planes: list[dict[str, obje
     with conn.cursor() as cur:
         cur.executemany(
             """
-            INSERT INTO pv_planes (plane, inverter_id, inverter_serial, tilt, azimuth, kwp)
+            INSERT INTO pv_planes (
+                plane, catalog_name, inverter_id, inverter_serial, tilt, azimuth, kwp
+            )
             VALUES (
-                %(plane)s, %(inverter_id)s, %(inverter_serial)s, %(tilt)s, %(azimuth)s, %(kwp)s
+                %(plane)s, %(catalog_name)s, %(inverter_id)s, %(inverter_serial)s,
+                %(tilt)s, %(azimuth)s, %(kwp)s
             )
             ON CONFLICT (plane) DO UPDATE
-                SET inverter_id = EXCLUDED.inverter_id,
+                SET catalog_name = EXCLUDED.catalog_name,
+                    inverter_id = EXCLUDED.inverter_id,
                     inverter_serial = EXCLUDED.inverter_serial,
                     tilt = EXCLUDED.tilt,
                     azimuth = EXCLUDED.azimuth,
                     kwp = EXCLUDED.kwp,
                     updated_at = now()
                 WHERE (
-                    pv_planes.inverter_id, pv_planes.inverter_serial,
+                    pv_planes.catalog_name, pv_planes.inverter_id, pv_planes.inverter_serial,
                     pv_planes.tilt, pv_planes.azimuth, pv_planes.kwp
                 ) IS DISTINCT FROM (
-                    EXCLUDED.inverter_id, EXCLUDED.inverter_serial,
+                    EXCLUDED.catalog_name, EXCLUDED.inverter_id, EXCLUDED.inverter_serial,
                     EXCLUDED.tilt, EXCLUDED.azimuth, EXCLUDED.kwp
                 )
             """,
