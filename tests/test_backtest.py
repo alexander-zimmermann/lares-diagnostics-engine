@@ -94,6 +94,7 @@ def _catalog_query(
         if ("dpt" not in params or row["dpt"] in params["dpt"])
         and ("include" not in params or any(like_match(p, row["name"]) for p in params["include"]))
         and not any(like_match(p, row["name"]) for p in params.get("exclude", ()))
+        and ("only" not in params or row["ga"] in params["only"])
     ]
 
 
@@ -203,6 +204,58 @@ def test_a_backtest_neither_writes_nor_publishes(monkeypatch: pytest.MonkeyPatch
     assert result.episodes  # it did measure something
     # The fake refuses a write itself; this names what the statements were.
     assert all(s.startswith(("SELECT", "WITH")) for s in conn.statements)
+
+
+# --- held to some of the catalog ---------------------------------------------
+
+_DRYER_SOCKET = _channel("2/2/210", "Schalten.KG.HWR.K3-L1.Trockner.Stromwert", "7.012")
+
+# Two channels in the candidate's scope, both silent since the same hour.
+_TWO_SILENT_ROWS: Mapping[str, Sequence[Mapping[str, Any]]] = {
+    **_SILENCE_ROWS,
+    _CATALOG: [_FREEZER, _DRYER_SOCKET],
+    _CHANNEL_STATS: [
+        {**_SILENCE_ROWS[_CHANNEL_STATS][0], "ga": channel["ga"]}
+        for channel in (_FREEZER, _DRYER_SOCKET)
+    ],
+    _BUCKET_SERIES: [
+        {"ga": channel["ga"], "bucket": bucket}
+        for channel in (_FREEZER, _DRYER_SOCKET)
+        for bucket in _SENT
+    ],
+}
+
+
+def test_a_candidate_measures_every_channel_of_its_scope() -> None:
+    result = backtest_fault(_Conn(_TWO_SILENT_ROWS), _SILENCE_ENTRY, weeks=1)
+
+    assert {e.subject for e in result.episodes} == {_FREEZER["ga"], _DRYER_SOCKET["ga"]}
+    assert result.measured["channels"] == 2
+
+
+def test_a_candidate_held_to_some_addresses_measures_no_other() -> None:
+    conn = _Conn(_TWO_SILENT_ROWS)
+
+    result = backtest_fault(conn, _SILENCE_ENTRY, weeks=1, only=[_FREEZER["ga"]])
+
+    assert [e.subject for e in result.episodes] == [_FREEZER["ga"]]
+    # The record counts what was measured: the other channel is not in it either.
+    assert result.measured["channels"] == 1
+
+
+def test_a_candidate_held_to_addresses_outside_its_scope_measures_nothing() -> None:
+    result = backtest_fault(_Conn(_TWO_SILENT_ROWS), _SILENCE_ENTRY, weeks=1, only=["9/9/9"])
+
+    assert result.episodes == ()
+    assert result.measured["channels"] == 0
+
+
+def test_the_limit_ends_with_the_back_test() -> None:
+    backtest_fault(_Conn(_TWO_SILENT_ROWS), _SILENCE_ENTRY, weeks=1, only=[_FREEZER["ga"]])
+
+    result = backtest_fault(_Conn(_TWO_SILENT_ROWS), _SILENCE_ENTRY, weeks=1)
+
+    assert result.measured["channels"] == 2
 
 
 def test_an_external_candidate_is_refused() -> None:
@@ -344,15 +397,16 @@ _CONSISTENCY_ENTRY = {
 }
 
 
-def test_a_consistency_candidate_returns_the_episode_it_would_have_produced() -> None:
-    # The Büro hang: the Stripe goes off five hours before the frontier, the
-    # room status stays on.
+def _buero_hang() -> _Conn:
+    """The Büro hang: the Stripe goes off five hours before the frontier, the
+    room status stays on."""
+
     def sent(ga: str, *changes: tuple[int, float]) -> list[dict[str, Any]]:
         return [
             {"ga": ga, "bucket": _FRONTIER - h * _HOUR, "last_value": v} for h, v in changes
         ]
 
-    conn = _Conn(
+    return _Conn(
         {
             _CATALOG: [
                 {
@@ -381,7 +435,9 @@ def test_a_consistency_candidate_returns_the_episode_it_would_have_produced() ->
         }
     )
 
-    result = backtest_fault(conn, _CONSISTENCY_ENTRY, weeks=1)
+
+def test_a_consistency_candidate_returns_the_episode_it_would_have_produced() -> None:
+    result = backtest_fault(_buero_hang(), _CONSISTENCY_ENTRY, weeks=1)
 
     (episode,) = result.episodes
     assert episode.subject == "3/0/15"
@@ -390,6 +446,16 @@ def test_a_consistency_candidate_returns_the_episode_it_would_have_produced() ->
     assert episode.observations == 5
     assert episode.peak_score == pytest.approx(3.0)
     assert episode.ended_at is None
+
+
+def test_a_consistency_candidate_held_off_its_summary_finds_nothing() -> None:
+    # The roles resolve in the catalog too: without the room status there is
+    # no summary left to disagree with its members.
+    result = backtest_fault(
+        _buero_hang(), _CONSISTENCY_ENTRY, weeks=1, only=["3/2/62", "3/2/72"]
+    )
+
+    assert result.episodes == ()
 
 
 # --- duration --------------------------------------------------------------
@@ -836,6 +902,14 @@ def test_a_satellite_candidate_is_judged_per_plane() -> None:
         "short_since": (_D0 + 5 * _DAY).isoformat(),
     }
     assert result.measured["subjects"]["east"]["short_since"] is None
+
+
+def test_a_plane_is_on_no_group_address_so_no_address_limit_holds_it() -> None:
+    # A plane's yield comes from the inverter's counter and the satellite: the
+    # candidate resolves no channel in the catalog, and `only` names channels.
+    result = backtest_fault(_pv_conn(), _SATELLITE_ENTRY, weeks=2, site=_PV_SITE, only=[])
+
+    assert [e.subject for e in result.episodes] == ["west"]
 
 
 def test_a_satellite_candidate_reads_past_the_forecasts_ninety_days() -> None:
