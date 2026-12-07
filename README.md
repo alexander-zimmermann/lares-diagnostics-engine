@@ -230,6 +230,15 @@ peak score in the fault's own unit, observation count), the window they were
 found in, and the measurement's own record — so no episodes reads as a
 verdict rather than as silence.
 
+`only` holds a candidate to some group addresses:
+`backtest_fault(read_connection, entry, weeks=8, only=addresses)` resolves
+its channels among them and measures no other, and the record counts only
+what it measured. lares-mcp-bridge passes the addresses it may show a model.
+It is a limit on group addresses: a candidate that reads no channel is not
+held by it. A plane's yield and a module against its plane come from the
+inverters and the satellite, and the volume watchdog counts the engine's own
+episodes, whatever they are on.
+
 It is a library call, not a job: no CronJob, no subcommand, no endpoint. The
 candidate runs through the same schema, the same kind registry, the same
 measurement and the same fold `detect-faults` runs, and it is read-only by

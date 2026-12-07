@@ -50,13 +50,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from . import catalog
 from .faults import MeasurementKind, check_against_site, parse_entry
 from .kinds import kind_for
 from .reconcile import Window
 from .runner import Kind, check_delivery, fold_measured
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     import psycopg
     from psycopg.rows import DictRow
@@ -105,6 +106,7 @@ def backtest_fault(
     *,
     weeks: int,
     site: Site | None = None,
+    only: Collection[str] | None = None,
 ) -> Backtest:
     """Evaluate one candidate fault entry against history.
 
@@ -113,7 +115,10 @@ def backtest_fault(
     back to measure, in whole weeks off the aggregate's frontier. `site` is
     needed only by the deviation kind, whose rooms and plant are the site's,
     and a candidate's rooms and planes are held against it as a loaded
-    file's are.
+    file's are. `only` holds the candidate to these group addresses: it
+    resolves its channels among them and measures no other, where its
+    caller shows only part of the house. A candidate that measures no
+    channel at all, a plane or the notification volume, is not held by it.
 
     Everything that cannot be measured is an error naming what to fix, never
     an empty result: a candidate the schema rejects, an `external` fault
@@ -145,7 +150,8 @@ def backtest_fault(
     window = Window(start=frontier - lookback, frontier=frontier, policy=kind.policy)
     # A candidate has produced no episodes: no open rows to reconcile
     # against, and no score history to be rare against.
-    measured = kind.measure(conn, fault, window, ())
+    with catalog.held_to(only):
+        measured = kind.measure(conn, fault, window, ())
     episodes = fold_measured(kind, fault.name, measured, (), (), frontier)
 
     return Backtest(

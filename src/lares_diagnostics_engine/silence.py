@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import psycopg
 from psycopg.rows import DictRow
 
+from . import catalog
 from .episodes import Observation
 from .faults import Scope
 from .groups import GroupPublish, group_plan, main_group
@@ -304,6 +305,10 @@ def resolve_scope(conn: psycopg.Connection[DictRow], scope: Scope) -> list[Chann
     if scope.exclude:
         clauses.append("NOT (name LIKE ANY(%(exclude)s))")
         params["exclude"] = list(scope.exclude)
+    only = catalog.limit()
+    if only is not None:
+        clauses.append("ga = ANY(%(only)s)")
+        params["only"] = only
     sql = "SELECT ga, name, dpt FROM ga_catalog"
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)

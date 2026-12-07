@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from . import catalog
 from .episodes import Observation
 from .faults import SummaryRoles
 from .groups import group_plan
@@ -156,14 +157,14 @@ class ConsistencyState:
 def placed_channels(conn: psycopg.Connection[DictRow], roles: SummaryRoles) -> list[PlacedChannel]:
     """The channels either role names, with their place in the building
     tree — resolved where the catalog lives, never a hand-written list."""
-    rows = conn.execute(
-        """
-        SELECT ga, name, space_path FROM ga_catalog
-        WHERE name LIKE %(summary)s OR name LIKE %(members)s
-        ORDER BY ga
-        """,
-        {"summary": roles.summary, "members": roles.members},
-    ).fetchall()
+    sql = "SELECT ga, name, space_path FROM ga_catalog"
+    sql += " WHERE (name LIKE %(summary)s OR name LIKE %(members)s)"
+    params: dict[str, Any] = {"summary": roles.summary, "members": roles.members}
+    only = catalog.limit()
+    if only is not None:
+        sql += " AND ga = ANY(%(only)s)"
+        params["only"] = only
+    rows = conn.execute(sql + " ORDER BY ga", params).fetchall()
     return [
         PlacedChannel(
             ga=r["ga"],
