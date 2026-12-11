@@ -182,33 +182,44 @@ class TestState:
 
 
 class TestCandidates:
-    def _stats(self, ga: str, *, low: float, high: float, buckets: int = 49) -> WindowStats:
-        return WindowStats(
-            ga=ga, last_bucket=_at(48), tail_buckets=buckets, tail_low=low, tail_high=high
-        )
+    _LIMIT = 48 * _HOUR
 
-    def test_a_channel_that_never_moved_over_the_tail_is_a_candidate(self) -> None:
-        stats = {"15/1/22": self._stats("15/1/22", low=0.0, high=0.0)}
-        assert candidates([_VOLTAGE_L2], stats, frozenset(), same_within=0.0) == [_VOLTAGE_L2]
+    def _stats(self, ga: str, *, flat_buckets: int) -> WindowStats:
+        return WindowStats(ga=ga, last_bucket=_at(48), flat_buckets=flat_buckets)
 
-    def test_a_channel_that_moved_is_ruled_out_without_its_series(self) -> None:
-        stats = {"15/1/23": self._stats("15/1/23", low=229.0, high=231.0)}
-        assert candidates([_VOLTAGE_L3], stats, frozenset(), same_within=0.0) == []
+    def test_a_channel_that_stood_past_the_limit_is_a_candidate(self) -> None:
+        stats = {"15/1/22": self._stats("15/1/22", flat_buckets=49)}
+        assert candidates(
+            [_VOLTAGE_L2], stats, frozenset(), max_constant=self._LIMIT
+        ) == [_VOLTAGE_L2]
+
+    def test_where_in_the_window_it_stood_does_not_matter(self) -> None:
+        # The stats carry the longest flat stretch of the whole window, not
+        # of its end: a channel that moved on weeks ago is fetched like one
+        # that still stands, or a back-test would never see what ended.
+        stats = {"15/1/22": self._stats("15/1/22", flat_buckets=495)}
+        assert candidates(
+            [_VOLTAGE_L2], stats, frozenset(), max_constant=self._LIMIT
+        ) == [_VOLTAGE_L2]
+
+    def test_a_channel_that_never_stood_that_long_is_ruled_out_without_its_series(
+        self,
+    ) -> None:
+        # Exactly the limit is still inside it: a run reports from the first
+        # bucket past it.
+        stats = {"15/1/23": self._stats("15/1/23", flat_buckets=48)}
+        assert candidates([_VOLTAGE_L3], stats, frozenset(), max_constant=self._LIMIT) == []
 
     def test_a_channel_with_an_open_episode_is_always_a_candidate(self) -> None:
         # Its recovery is only visible in the series, so it is fetched even
-        # though the tail says it moved.
-        stats = {"15/1/23": self._stats("15/1/23", low=229.0, high=231.0)}
+        # though the stats say it never stood long enough.
+        stats = {"15/1/23": self._stats("15/1/23", flat_buckets=0)}
         assert candidates(
-            [_VOLTAGE_L3], stats, frozenset({"15/1/23"}), same_within=0.0
+            [_VOLTAGE_L3], stats, frozenset({"15/1/23"}), max_constant=self._LIMIT
         ) == [_VOLTAGE_L3]
 
-    def test_a_single_reading_is_not_constancy(self) -> None:
-        stats = {"15/1/22": self._stats("15/1/22", low=0.0, high=0.0, buckets=1)}
-        assert candidates([_VOLTAGE_L2], stats, frozenset(), same_within=0.0) == []
-
     def test_a_channel_without_data_in_the_window_is_ruled_out(self) -> None:
-        assert candidates([_VOLTAGE_L2], {}, frozenset(), same_within=0.0) == []
+        assert candidates([_VOLTAGE_L2], {}, frozenset(), max_constant=self._LIMIT) == []
 
 
 class TestPublish:
