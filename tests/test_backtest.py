@@ -319,7 +319,7 @@ def test_a_target_form_the_kind_does_not_deliver_on_is_refused() -> None:
 
 # --- constancy -------------------------------------------------------------
 
-_WINDOW_STATS = "tail_buckets"
+_WINDOW_STATS = "AS flat_buckets"
 _READINGS = "SELECT ga, bucket, min_value, max_value FROM knx_1h"
 
 _SENSOR = _channel("1/1/12", "Sensorik.OG.Flur.Sensor.Temperatur", "9.001")
@@ -348,9 +348,7 @@ def test_a_constancy_candidate_returns_the_episode_it_would_have_produced() -> N
                 {
                     "ga": _SENSOR["ga"],
                     "last_bucket": _FRONTIER,
-                    "tail_buckets": 7,
-                    "tail_low": 21.0,
-                    "tail_high": 21.0,
+                    "flat_buckets": 10,
                 }
             ],
             _READINGS: [
@@ -369,6 +367,41 @@ def test_a_constancy_candidate_returns_the_episode_it_would_have_produced() -> N
     assert episode.observations == 4
     assert episode.peak_score == pytest.approx(10 / 6)
     assert episode.ended_at is None
+
+
+def test_a_constancy_run_that_ended_inside_the_window_comes_back() -> None:
+    # Frozen for ten hours three days ago, alive again ever since: nothing
+    # stands at the frontier, and the episode is in the answer all the same.
+    thawed = _FRONTIER - 3 * 24 * _HOUR
+    frozen = _hourly(thawed - 10 * _HOUR, thawed - _HOUR)
+    alive = _hourly(thawed, _FRONTIER)
+    conn = _Conn(
+        {
+            _CATALOG: [_SENSOR],
+            _KNX_FRONTIER: [{"frontier": _FRONTIER}],
+            _WINDOW_STATS: [
+                {"ga": _SENSOR["ga"], "last_bucket": _FRONTIER, "flat_buckets": len(frozen)}
+            ],
+            _READINGS: [
+                {"ga": _SENSOR["ga"], "bucket": bucket, "min_value": 21.0, "max_value": 21.0}
+                for bucket in frozen
+            ]
+            + [
+                {"ga": _SENSOR["ga"], "bucket": bucket, "min_value": 20.5, "max_value": 21.5}
+                for bucket in alive
+            ],
+        }
+    )
+
+    result = backtest_fault(conn, _CONSTANCY_ENTRY, weeks=1)
+
+    (episode,) = result.episodes
+    assert episode.subject == _SENSOR["ga"]
+    assert episode.started_at == frozen[6]
+    assert episode.observations == 4
+    assert episode.peak_score == pytest.approx(10 / 6)
+    assert episode.ended_at is not None
+    assert result.measured == {"channels": 1, "candidates": 1, "stuck": 0}
 
 
 # --- consistency -----------------------------------------------------------

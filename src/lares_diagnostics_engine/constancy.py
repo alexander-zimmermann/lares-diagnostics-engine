@@ -57,10 +57,6 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
-# One reading in the tail is a value, not a constancy: the least the
-# candidate filter can read a standing run off.
-MIN_TAIL_BUCKETS = 2
-
 
 @dataclass(frozen=True, slots=True)
 class Reading:
@@ -134,27 +130,21 @@ class ConstancyState:
 @dataclass(frozen=True, slots=True)
 class WindowStats:
     """What one cheap query says about a channel: how far it was measured at
-    all, and how far its value moved over the tail a standing constancy
-    would have to cover. Enough to rule most channels out without touching
-    their bucket series.
+    all, and the longest stretch of hours in the window that each showed no
+    movement, one right after the other. A run that stands past the limit
+    lies inside such a stretch, so this is enough to rule most channels out
+    without touching their bucket series.
     """
 
     ga: str
     last_bucket: datetime
-    tail_buckets: int
-    tail_low: float | None
-    tail_high: float | None
+    flat_buckets: int
 
-    def held_the_band(self, same_within: float) -> bool:
-        """Whether the tail shows the channel standing on one value: enough
-        readings to say so at all, and none of them outside the band. No
-        tail is not constancy — nothing measured it.
-        """
-        if self.tail_buckets < MIN_TAIL_BUCKETS:
-            return False
-        if self.tail_low is None or self.tail_high is None:
-            return False
-        return self.tail_high - self.tail_low <= same_within
+    def could_stand_past(self, max_constant: timedelta) -> bool:
+        """Whether a run longer than the limit fits into the longest flat
+        stretch at all. The stretch asks only that no hour moved in itself,
+        so it may still hold a slow walk — which the run walk then finds."""
+        return self.flat_buckets * BUCKET > max_constant
 
 
 def constant_runs(readings: Sequence[Reading], *, same_within: float) -> tuple[ConstantRun, ...]:
@@ -230,20 +220,22 @@ def candidates(
     stats_by_ga: Mapping[str, WindowStats],
     open_subjects: frozenset[str],
     *,
-    same_within: float,
+    max_constant: timedelta,
 ) -> list[Channel]:
-    """Channels whose bucket series is worth fetching: those whose value did
-    not leave the band anywhere in the tail a standing constancy would have
-    to cover, and those carrying an open episode — whose recovery is only
-    visible in the series. Everything else is ruled out off the stats query
-    alone, including channels the window holds no data for at all.
+    """Channels whose bucket series is worth fetching: those that showed no
+    movement for longer than the limit somewhere in the window — whether
+    they still stand at the frontier or moved on weeks ago, since the
+    measurement owes every run of its window — and those carrying an open
+    episode, whose recovery is only visible in the series. Everything else
+    is ruled out off the stats query alone, including channels the window
+    holds no data for at all.
     """
     kept: list[Channel] = []
     for channel in channels:
         stats = stats_by_ga.get(channel.ga)
         if stats is None:
             continue
-        if channel.ga in open_subjects or stats.held_the_band(same_within):
+        if channel.ga in open_subjects or stats.could_stand_past(max_constant):
             kept.append(channel)
     return kept
 
@@ -252,30 +244,44 @@ def window_stats(
     conn: psycopg.Connection[DictRow],
     gas: Sequence[str],
     window_start: datetime,
-    tail_start: datetime,
+    same_within: float,
 ) -> dict[str, WindowStats]:
     """One query for the whole scope: how far each channel was measured, and
-    how far its value moved over the tail."""
+    the longest stretch of flat hours it shows anywhere in the window."""
     rows = conn.execute(
         """
-        SELECT ga,
-               max(bucket) AS last_bucket,
-               count(*) FILTER (WHERE bucket >= %(tail)s) AS tail_buckets,
-               min(min_value) FILTER (WHERE bucket >= %(tail)s) AS tail_low,
-               max(max_value) FILTER (WHERE bucket >= %(tail)s) AS tail_high
-        FROM knx_1h
-        WHERE ga = ANY(%(gas)s) AND bucket >= %(start)s
-        GROUP BY ga
+        WITH hours AS (
+            SELECT ga, bucket, max_value - min_value <= %(same_within)s AS flat
+            FROM knx_1h
+            WHERE ga = ANY(%(gas)s) AND bucket >= %(start)s
+        ),
+        stretches AS (
+            -- Hours that follow each other keep the same distance to their
+            -- rank, so that distance names the stretch they belong to.
+            SELECT ga, count(*) AS buckets
+            FROM (
+                SELECT ga,
+                       bucket - %(bucket)s * row_number() OVER (
+                           PARTITION BY ga ORDER BY bucket
+                       ) AS stretch
+                FROM hours
+                WHERE flat
+            ) AS flat_hours
+            GROUP BY ga, stretch
+        )
+        SELECT hours.ga,
+               max(hours.bucket) AS last_bucket,
+               coalesce(
+                   (SELECT max(buckets) FROM stretches WHERE stretches.ga = hours.ga), 0
+               ) AS flat_buckets
+        FROM hours
+        GROUP BY hours.ga
         """,
-        {"gas": list(gas), "start": window_start, "tail": tail_start},
+        {"gas": list(gas), "start": window_start, "same_within": same_within, "bucket": BUCKET},
     ).fetchall()
     return {
         r["ga"]: WindowStats(
-            ga=r["ga"],
-            last_bucket=r["last_bucket"],
-            tail_buckets=r["tail_buckets"],
-            tail_low=None if r["tail_low"] is None else float(r["tail_low"]),
-            tail_high=None if r["tail_high"] is None else float(r["tail_high"]),
+            ga=r["ga"], last_bucket=r["last_bucket"], flat_buckets=int(r["flat_buckets"])
         )
         for r in rows
     }
@@ -315,17 +321,17 @@ def measure(
     """The kind's whole measurement: the scope resolved where the catalog
     lives, most channels ruled out off one cheap stats query, the hourly
     extremes fetched only for the candidates, and the run walk over those.
+    It reports every run of the window, the ones that ended as much as the
+    one still standing: a scheduled run and a back-test measure alike.
     A dry run measures exactly what the real run would.
     """
     max_constant = timedelta(hours=float(fault.parameters["constant_hours"]))
     same_within = float(fault.parameters["same_within"])
 
     channels = resolve_scope(conn, fault.channel_scope())
-    stats_by_ga = window_stats(
-        conn, [c.ga for c in channels], window.start, window.frontier - max_constant
-    )
+    stats_by_ga = window_stats(conn, [c.ga for c in channels], window.start, same_within)
     open_subjects = frozenset(row.subject for row in open_rows)
-    frozen = candidates(channels, stats_by_ga, open_subjects, same_within=same_within)
+    frozen = candidates(channels, stats_by_ga, open_subjects, max_constant=max_constant)
     series = readings(conn, [c.ga for c in frozen], window.start)
 
     states: dict[str, ConstancyState] = {}
