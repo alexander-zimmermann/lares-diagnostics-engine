@@ -126,7 +126,9 @@ references, rooms) are not part of it: they name who is measured, not how.
 How a fault is measured. Every fault has exactly one:
 
 - **silence** — a channel that used to send has gone quiet, longer than a
-  multiple of its own normal pause. A channel that first appeared inside
+  multiple of its own normal pause, while data from other channels still
+  arrived: an hour nothing arrived in is the data path's, not the
+  channel's. A channel that first appeared inside
   the window is **unproven** until it has shown as many gaps as the
   declared quantile needs, and is unmeasured rather than alive until then;
 - **constancy** — a channel keeps sending and keeps delivering the same

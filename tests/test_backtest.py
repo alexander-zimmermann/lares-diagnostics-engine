@@ -38,6 +38,7 @@ _KNX_FRONTIER = "SELECT max(bucket) AS frontier FROM knx_1h"
 _APPLIANCE_FRONTIER = "SELECT max(bucket) AS frontier FROM knx_appliance_1h"
 _CHANNEL_STATS = "count(*) AS buckets"
 _BUCKET_SERIES = "SELECT ga, bucket FROM knx_1h"
+_ARRIVALS = "SELECT DISTINCT bucket AS arrival FROM knx_1h"
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,9 +148,12 @@ _SILENCE_ROWS: Mapping[str, Sequence[Mapping[str, Any]]] = {
             "last_bucket": _QUIET_SINCE,
             "floor_value": 40.0,
             "ceil_value": 60.0,
+            "longest_quiet": timedelta(0),
         }
     ],
     _BUCKET_SERIES: [{"ga": _FREEZER["ga"], "bucket": bucket} for bucket in _SENT],
+    # Data from the rest of the house arrived every hour.
+    _ARRIVALS: [{"arrival": bucket} for bucket in _hourly(_FRONTIER - _WEEK, _FRONTIER)],
 }
 
 
@@ -167,6 +171,92 @@ def test_a_silence_candidate_returns_the_episode_it_would_have_produced() -> Non
     # The gap in units of the channel's own pause — the fault's declared unit.
     assert episode.peak_score == 6.0
     assert episode.severity == 1
+
+
+def test_a_silence_that_ended_inside_the_window_comes_back() -> None:
+    # Quiet for ten hours three days ago, hourly again ever since: nothing
+    # is silent at the frontier, and the episode is in the answer all the
+    # same.
+    resumed = _FRONTIER - 3 * 24 * _HOUR
+    quiet_from = resumed - 10 * _HOUR
+    sent = _hourly(_FRONTIER - _WEEK, quiet_from) + _hourly(resumed, _FRONTIER)
+    conn = _Conn(
+        {
+            **_SILENCE_ROWS,
+            _CHANNEL_STATS: [
+                {
+                    "ga": _FREEZER["ga"],
+                    "buckets": len(sent),
+                    "last_bucket": _FRONTIER,
+                    "floor_value": 40.0,
+                    "ceil_value": 60.0,
+                    "longest_quiet": resumed - _HOUR - quiet_from,
+                }
+            ],
+            _BUCKET_SERIES: [{"ga": _FREEZER["ga"], "bucket": bucket} for bucket in sent],
+        }
+    )
+
+    result = backtest_fault(conn, _SILENCE_ENTRY, weeks=1)
+
+    (episode,) = result.episodes
+    assert episode.subject == _FREEZER["ga"]
+    # Silent buckets start strictly past five pauses of one hour.
+    assert episode.started_at == quiet_from + 6 * _HOUR
+    assert episode.observations == 4
+    assert episode.peak_score == 9.0
+    assert episode.ended_at is not None
+    assert result.measured["candidates"] == 1
+    assert result.measured["silent"] == 0
+
+
+def test_a_gap_nothing_arrived_in_is_no_silence() -> None:
+    # Ten hours three days ago in which no channel reached the database:
+    # the data path's outage, not this channel's silence. The stats already
+    # say so, and its series is never fetched.
+    resumed = _FRONTIER - 3 * 24 * _HOUR
+    quiet_from = resumed - 10 * _HOUR
+    sent = _hourly(_FRONTIER - _WEEK, quiet_from) + _hourly(resumed, _FRONTIER)
+    conn = _Conn(
+        {
+            **_SILENCE_ROWS,
+            _CHANNEL_STATS: [
+                {
+                    "ga": _FREEZER["ga"],
+                    "buckets": len(sent),
+                    "last_bucket": _FRONTIER,
+                    "floor_value": 40.0,
+                    "ceil_value": 60.0,
+                    # The last arrival before `resumed` is the channel's own.
+                    "longest_quiet": timedelta(0),
+                }
+            ],
+            _BUCKET_SERIES: [{"ga": _FREEZER["ga"], "bucket": bucket} for bucket in sent],
+            _ARRIVALS: [{"arrival": bucket} for bucket in sent],
+        }
+    )
+
+    result = backtest_fault(conn, _SILENCE_ENTRY, weeks=1)
+
+    assert result.episodes == ()
+    assert result.measured["candidates"] == 0
+
+
+def test_a_channel_that_never_went_quiet_is_ruled_alive_without_its_series() -> None:
+    conn = _Conn(
+        {
+            **_SILENCE_ROWS,
+            _CHANNEL_STATS: [
+                {**_SILENCE_ROWS[_CHANNEL_STATS][0], "last_bucket": _FRONTIER}
+            ],
+        }
+    )
+
+    result = backtest_fault(conn, _SILENCE_ENTRY, weeks=1)
+
+    assert result.episodes == ()
+    assert result.measured["candidates"] == 0
+    assert not any(_BUCKET_SERIES in s for s in conn.statements)
 
 
 def test_the_window_is_the_weeks_asked_for_off_the_frontier() -> None:
