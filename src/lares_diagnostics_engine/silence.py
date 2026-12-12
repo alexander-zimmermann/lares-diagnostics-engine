@@ -14,7 +14,10 @@ anywhere), not the wall clock: the continuous aggregate materializes with
 an end offset, so the newest visible bucket lags real time by an hour or
 two for every channel at once. The frontier cancels that lag; a house-wide
 outage is deliberately not this fault's problem (the bridge watchdog owns
-it).
+it). The same holds for history: a gap counts only where, past the
+threshold, data from other channels still arrived. An hour nothing arrived
+in had no frontier, so no run could have called the channel silent in it —
+88 hours in March 2026 reached the database from no channel at all.
 
 Channels that never sent are excluded without a report — symmetry
 addresses are normal, not findings. Dead registers (a constant zero over
@@ -48,6 +51,7 @@ those channels (`pair_by_match`).
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -127,7 +131,10 @@ class Channel:
 class ChannelStats:
     """Per-channel aggregate over the measurement window, one cheap query
     for the whole scope: enough to rule most channels alive without
-    touching their bucket series.
+    touching their bucket series. `longest_quiet` is the longest the
+    channel said nothing between two of its buckets while data still
+    arrived: from one bucket to the last arrival before its next. None
+    below two buckets.
     """
 
     ga: str
@@ -135,6 +142,15 @@ class ChannelStats:
     last_bucket: datetime
     floor_value: float
     ceil_value: float
+    longest_quiet: timedelta | None = None
+
+    def could_have_been_silent(self, threshold: timedelta, frontier: datetime) -> bool:
+        """Whether the channel stayed quiet past `threshold` anywhere in the
+        window while data arrived: between two of its buckets, or from its
+        last one up to the frontier."""
+        if frontier - self.last_bucket > threshold:
+            return True
+        return self.longest_quiet is not None and self.longest_quiet > threshold
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,20 +240,34 @@ def silence_observations(
     pause: timedelta,
     gap_factor: float,
     frontier: datetime,
+    arrivals: Sequence[datetime],
 ) -> list[Observation]:
     """One observation per silent bucket, for the episode pipeline: every
     hourly bucket sitting strictly more than `gap_factor × pause` past the
     channel's preceding bucket, inside historical gaps and in the tail up
     to the frontier. The score is the gap in units of the channel's own
     pause — the fault's declared unit; the value is the gap in hours.
+
+    `arrivals` are the hours data from any channel arrived in, oldest first.
+    A historical gap counts only where one of them lies past the threshold
+    before the channel's next bucket: a gap nothing else arrived in either
+    is the data path's, not the channel's. A gap that counts is walked
+    whole, the hours nothing arrived in included, as the run after such an
+    hour walks it.
     """
     threshold = gap_factor * pause
     observations: list[Observation] = []
     for i, prev in enumerate(buckets):
         # Gap end: the next bucket (exclusive — it is the recovery), or the
         # frontier (inclusive — the silence is still running).
-        end = buckets[i + 1] if i + 1 < len(buckets) else frontier + BUCKET
-        if end - prev <= threshold:
+        if i + 1 < len(buckets):
+            end = buckets[i + 1]
+            last_arrival = _last_arrival_before(arrivals, end)
+        else:
+            end = frontier + BUCKET
+            # The frontier is the newest arrival by definition.
+            last_arrival = frontier
+        if last_arrival is None or last_arrival - prev <= threshold:
             continue
         t = prev + BUCKET
         while t < end:
@@ -248,6 +278,12 @@ def silence_observations(
                 )
             t += BUCKET
     return observations
+
+
+def _last_arrival_before(arrivals: Sequence[datetime], end: datetime) -> datetime | None:
+    """The newest hour data arrived in strictly before `end`, if any."""
+    i = bisect_left(arrivals, end)
+    return arrivals[i - 1] if i > 0 else None
 
 
 def fingerprint(fault: Fault) -> str:
@@ -357,16 +393,49 @@ def pair_by_match[R: DeviceRule](
     return [matched[ga] for ga in sorted(matched)]
 
 
-def channel_stats(
-    conn: psycopg.Connection[DictRow], window_start: datetime
-) -> dict[str, ChannelStats]:
+def arrival_hours(conn: psycopg.Connection[DictRow], window_start: datetime) -> list[datetime]:
+    """The hours data from any channel arrived in, oldest first — the
+    frontiers a run could have measured against."""
     rows = conn.execute(
         """
-        SELECT ga, count(*) AS buckets, max(bucket) AS last_bucket,
-               min(min_value) AS floor_value, max(max_value) AS ceil_value
-        FROM knx_1h WHERE bucket >= %(start)s GROUP BY ga
+        SELECT DISTINCT bucket AS arrival FROM knx_1h
+        WHERE bucket >= %(start)s ORDER BY bucket
         """,
         {"start": window_start},
+    ).fetchall()
+    return [r["arrival"] for r in rows]
+
+
+def channel_stats(
+    conn: psycopg.Connection[DictRow],
+    gas: Sequence[str],
+    window_start: datetime,
+    arrivals: Sequence[datetime],
+) -> dict[str, ChannelStats]:
+    """One query for the scope's channels: how much each sent, how far it
+    was measured, the band its values stayed in, and the longest it stayed
+    quiet while data arrived."""
+    rows = conn.execute(
+        """
+        WITH arrived AS (
+            SELECT bucket, lag(bucket) OVER (ORDER BY bucket) AS arrived_before
+            FROM unnest(%(arrivals)s::timestamptz[]) AS bucket
+        ),
+        sent AS (
+            SELECT ga, bucket, min_value, max_value,
+                   lag(bucket) OVER (PARTITION BY ga ORDER BY bucket) AS sent_before
+            FROM knx_1h
+            WHERE ga = ANY(%(gas)s) AND bucket >= %(start)s
+        )
+        SELECT sent.ga, count(*) AS buckets, max(sent.bucket) AS last_bucket,
+               min(sent.min_value) AS floor_value, max(sent.max_value) AS ceil_value,
+               -- A bucket newer than the arrivals read just before has no
+               -- row in `arrived`; its gap waits for the next run.
+               max(arrived.arrived_before - sent.sent_before) AS longest_quiet
+        FROM sent LEFT JOIN arrived USING (bucket)
+        GROUP BY sent.ga
+        """,
+        {"gas": list(gas), "start": window_start, "arrivals": list(arrivals)},
     ).fetchall()
     return {
         r["ga"]: ChannelStats(
@@ -375,6 +444,7 @@ def channel_stats(
             last_bucket=r["last_bucket"],
             floor_value=r["floor_value"],
             ceil_value=r["ceil_value"],
+            longest_quiet=r["longest_quiet"],
         )
         for r in rows
     }
@@ -453,8 +523,10 @@ def _candidates(
     gap_factor: float,
     frontier: datetime,
 ) -> list[Channel]:
-    """Channels whose bucket series is worth fetching: possibly silent (the
-    current gap exceeds the threshold at the tightest possible pause) or
+    """Channels whose bucket series is worth fetching: possibly silent
+    somewhere in the window — quiet past the threshold at the tightest
+    possible pause while data arrived, whether that still runs or ended
+    weeks ago, since the measurement owes every silence of its window — or
     carrying an open episode. Everything else is ruled alive off the stats
     query alone.
     """
@@ -463,7 +535,7 @@ def _candidates(
         channel
         for channel in kept
         if channel.ga in open_subjects
-        or frontier - stats_by_ga[channel.ga].last_bucket > gap_factor * BUCKET
+        or stats_by_ga[channel.ga].could_have_been_silent(gap_factor * BUCKET, frontier)
     ]
 
 
@@ -493,6 +565,7 @@ def gap_walk(
     kept: Sequence[Channel],
     candidates: Sequence[Channel],
     series: Mapping[str, list[datetime]],
+    arrivals: Sequence[datetime],
     stats_by_ga: Mapping[str, ChannelStats],
     open_rows: Sequence[OpenEpisodeRow],
     window: Window,
@@ -522,7 +595,7 @@ def gap_walk(
         if state.pause is not None and state.state is not ChannelState.UNPROVEN:
             observations.extend(
                 silence_observations(
-                    channel.ga, buckets, state.pause, gap_factor, window.frontier
+                    channel.ga, buckets, state.pause, gap_factor, window.frontier, arrivals
                 )
             )
 
@@ -601,13 +674,16 @@ def measure(
     """The kind's whole measurement: the scope resolved where the catalog
     lives, most channels ruled alive off one cheap stats query, the bucket
     series fetched only for the candidates, and the gap walk over those.
+    It reports every silence of the window, the ones that ended as much as
+    the one still running: a scheduled run and a back-test measure alike.
     A dry run measures exactly what the real run would.
     """
     gap_factor = float(fault.parameters["gap_factor"])
     gap_quantile = float(fault.parameters["gap_quantile"])
 
     channels = resolve_scope(conn, fault.channel_scope())
-    stats_by_ga = channel_stats(conn, window.start)
+    arrivals = arrival_hours(conn, window.start)
+    stats_by_ga = channel_stats(conn, [c.ga for c in channels], window.start, arrivals)
     kept, drops = drop_unmeasurable(channels, stats_by_ga)
     _log_drops(drops)
     candidates = _candidates(kept, stats_by_ga, open_rows, gap_factor, window.frontier)
@@ -617,6 +693,7 @@ def measure(
         kept=kept,
         candidates=candidates,
         series=series,
+        arrivals=arrivals,
         stats_by_ga=stats_by_ga,
         open_rows=open_rows,
         window=window,

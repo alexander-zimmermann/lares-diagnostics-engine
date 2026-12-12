@@ -48,6 +48,12 @@ _HALLWAY = Channel(ga="9/1/7", name="Bewegungsmelder.KG.Flur.KNX.Decke.Präsenz"
 def _at(hours: float) -> datetime:
     return _T0 + hours * _HOUR
 
+def _arrived(*spans: tuple[int, int]) -> list[datetime]:
+    """Every hour of each span, both ends included: the hours data from
+    any channel arrived in."""
+    return [_at(h) for first, last in spans for h in range(first, last + 1)]
+
+
 def _hourly_until(last_hour: int) -> list[datetime]:
     return [_at(h) for h in range(last_hour + 1)]
 
@@ -221,7 +227,12 @@ def test_single_bucket_channel_has_no_measurable_pause() -> None:
 
 def test_silent_channel_yields_one_observation_per_silent_bucket() -> None:
     obs = silence_observations(
-        "2/2/227", _hourly_until(10), pause=_HOUR, gap_factor=5.0, frontier=_at(18)
+        "2/2/227",
+        _hourly_until(10),
+        pause=_HOUR,
+        gap_factor=5.0,
+        frontier=_at(18),
+        arrivals=_arrived((0, 18)),
     )
     assert [o.time for o in obs] == [_at(16), _at(17), _at(18)]
     # Score is the gap in units of the channel's own pause.
@@ -232,7 +243,12 @@ def test_silent_channel_yields_one_observation_per_silent_bucket() -> None:
 def test_alive_channel_yields_no_observations() -> None:
     assert (
         silence_observations(
-            "2/2/227", _hourly_until(10), pause=_HOUR, gap_factor=5.0, frontier=_at(15)
+            "2/2/227",
+            _hourly_until(10),
+            pause=_HOUR,
+            gap_factor=5.0,
+            frontier=_at(15),
+            arrivals=_arrived((0, 15)),
         )
         == []
     )
@@ -242,7 +258,12 @@ def test_recovered_channel_stops_producing_observations() -> None:
     # Quiet from 10:00, back at 22:00: observations exist only inside the gap.
     buckets = [*_hourly_until(10), _at(22)]
     obs = silence_observations(
-        "2/2/227", buckets, pause=_HOUR, gap_factor=5.0, frontier=_at(23)
+        "2/2/227",
+        buckets,
+        pause=_HOUR,
+        gap_factor=5.0,
+        frontier=_at(23),
+        arrivals=_arrived((0, 23)),
     )
     assert [o.time for o in obs] == [_at(h) for h in range(16, 22)]
     assert obs[-1].score == 11.0
@@ -250,7 +271,12 @@ def test_recovered_channel_stops_producing_observations() -> None:
 
 def test_observation_value_carries_the_gap_in_hours() -> None:
     obs = silence_observations(
-        "2/2/227", _hourly_until(10), pause=_HOUR, gap_factor=5.0, frontier=_at(16)
+        "2/2/227",
+        _hourly_until(10),
+        pause=_HOUR,
+        gap_factor=5.0,
+        frontier=_at(16),
+        arrivals=_arrived((0, 16)),
     )
     assert [o.value for o in obs] == [6.0]
 
@@ -259,12 +285,63 @@ def test_daily_sender_observations_score_against_its_own_pause() -> None:
     day = timedelta(days=1)
     buckets = [_at(24 * d) for d in range(3)]
     obs = silence_observations(
-        "2/2/227", buckets, pause=day, gap_factor=5.0, frontier=buckets[-1] + 122 * _HOUR
+        "2/2/227",
+        buckets,
+        pause=day,
+        gap_factor=5.0,
+        frontier=buckets[-1] + 122 * _HOUR,
+        arrivals=_arrived((0, 48 + 122)),
     )
     # Silent buckets start strictly past 5 × 24 h after the last send.
     assert obs[0].time == buckets[-1] + 121 * _HOUR
     assert obs[0].score == 121 / 24
     assert obs[-1].time == buckets[-1] + 122 * _HOUR
+
+
+def test_a_gap_nothing_else_arrived_in_is_no_silence() -> None:
+    # Quiet from 10:00 to 22:00, and so was every other channel: the data
+    # path was down, the channel was not silent.
+    buckets = [*_hourly_until(10), _at(22)]
+    obs = silence_observations(
+        "2/2/227",
+        buckets,
+        pause=_HOUR,
+        gap_factor=5.0,
+        frontier=_at(23),
+        arrivals=_arrived((0, 10), (22, 23)),
+    )
+    assert obs == []
+
+
+def test_a_gap_counts_from_the_first_arrival_past_the_threshold() -> None:
+    # Data from others still arrived until 16:00 — six hours past the
+    # channel's last bucket, one more than five pauses of an hour.
+    buckets = [*_hourly_until(10), _at(22)]
+    obs = silence_observations(
+        "2/2/227",
+        buckets,
+        pause=_HOUR,
+        gap_factor=5.0,
+        frontier=_at(23),
+        arrivals=_arrived((0, 16), (22, 23)),
+    )
+    assert [o.time for o in obs] == [_at(h) for h in range(16, 22)]
+
+
+def test_a_gap_that_outlasts_the_data_paths_is_walked_whole() -> None:
+    # Nothing arrived from 11:00 to 21:00; the others were back at 22:00,
+    # this channel only at 30:00. Its silence is the whole gap, the hours
+    # nothing arrived in included, as the run at 22:00 saw it.
+    buckets = [*_hourly_until(10), _at(30)]
+    obs = silence_observations(
+        "2/2/227",
+        buckets,
+        pause=_HOUR,
+        gap_factor=5.0,
+        frontier=_at(31),
+        arrivals=_arrived((0, 10), (22, 31)),
+    )
+    assert [o.time for o in obs] == [_at(h) for h in range(16, 30)]
 
 
 # ------------------------------------------------------------ scope filtering
@@ -273,6 +350,26 @@ def _stats(ga: str, buckets: int, floor: float, ceil: float) -> ChannelStats:
     return ChannelStats(
         ga=ga, buckets=buckets, last_bucket=_at(10), floor_value=floor, ceil_value=ceil
     )
+
+
+def test_a_quiet_stretch_inside_the_window_makes_a_candidate() -> None:
+    # Ten hours quiet weeks ago, sending every hour since.
+    stats = ChannelStats(
+        ga="2/2/227",
+        buckets=100,
+        last_bucket=_at(100),
+        floor_value=1.0,
+        ceil_value=1.0,
+        longest_quiet=10 * _HOUR,
+    )
+    assert stats.could_have_been_silent(5 * _HOUR, frontier=_at(100))
+    assert not stats.could_have_been_silent(10 * _HOUR, frontier=_at(100))
+
+
+def test_the_quiet_up_to_the_frontier_makes_a_candidate() -> None:
+    stats = _stats("2/2/227", buckets=1, floor=1.0, ceil=1.0)
+    assert stats.could_have_been_silent(5 * _HOUR, frontier=_at(16))
+    assert not stats.could_have_been_silent(5 * _HOUR, frontier=_at(15))
 
 
 def test_constant_zero_channel_is_dropped_as_dead() -> None:
@@ -453,6 +550,7 @@ def _walk(
         kept=kept,
         candidates=kept,
         series=series,
+        arrivals=[_at(0) + h * _HOUR for h in range(int((frontier - _at(0)) / _HOUR) + 1)],
         stats_by_ga=stats_by_ga,
         open_rows=open_rows,
         window=window,
