@@ -1135,7 +1135,7 @@ WEATHER_STAMP = BUCKET
 # that a repaired sensor clears its address four days after the repair.
 RAIN_POLICY = EpisodePolicy(quiet_runs=96)
 
-# How far back the weather reaches: `mcp_forecasts` keeps 90 days.
+# How far back the weather reaches: `forecast` keeps 90 days.
 WEATHER_HISTORY = timedelta(days=90)
 
 
@@ -1152,7 +1152,7 @@ def rain_frontier(conn: psycopg.Connection[DictRow]) -> datetime | None:
     """
     row = conn.execute(
         """
-        SELECT max(created_at) AS written FROM mcp_forecasts
+        SELECT max(created_at) AS written FROM forecast
         WHERE source = %(source)s AND metric = %(metric)s AND model = %(model)s
         """,
         {
@@ -1183,7 +1183,7 @@ def weather_precipitation(
     """
     rows = conn.execute(
         """
-        SELECT forecast_for, forecast_value FROM mcp_forecasts
+        SELECT forecast_for, forecast_value FROM forecast
         WHERE source = %(source)s AND metric = %(metric)s AND model = %(model)s
           AND forecast_for >= %(start)s AND forecast_value IS NOT NULL
         ORDER BY forecast_for

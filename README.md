@@ -23,7 +23,7 @@ api.forecast.solar / api.open-meteo   ┘     │
                                             ▼
                              NATS (forecast.*, pv.*, energy.pv.*, fault.*, episode.*)
                                             │
-                                            ├─► redpanda-connect ─► TSDB (mcp_forecasts, satellite_radiation, pv_expected_yield) + parquet archive
+                                            ├─► redpanda-connect ─► TSDB (forecast, satellite_radiation, pv_expected_yield) + parquet archive
                                             ▼
                              knx-nats-bridge (writer rules) ─► KNX GA ─► Basalte
                                              3 = push · 1–2 = indicator · 0 = clear · e-mail for all
@@ -49,8 +49,8 @@ lares-diagnostics-engine <subcommand>
 
 | Subcommand         | Schedule (Kubernetes CronJob) | What it does |
 |--------------------|-------------------------------|--------------|
-| `forecast-solar`   | `15 * * * *`                  | Pull PV forecast → `forecast.pv.series` (stored in `mcp_forecasts`), and its four scalars on `forecast.pv.*` |
-| `forecast-weather` | `20 * * * *`                  | Pull Open-Meteo (ICON) forecast → `forecast.weather.series` (stored in `mcp_forecasts`) |
+| `forecast-solar`   | `15 * * * *`                  | Pull PV forecast → `forecast.pv.series` (stored in `forecast`), and its four scalars on `forecast.pv.*` |
+| `forecast-weather` | `20 * * * *`                  | Pull Open-Meteo (ICON) forecast → `forecast.weather.series` (stored in `forecast`) |
 | `satellite-radiation` | `25 * * * *`               | Pull what the satellite saw of the sky over the site: global, direct and diffuse irradiance (Open-Meteo, SARAH-3) → `pv.satellite_radiation` (stored in `satellite_radiation`) |
 | `energy-balance`   | `*/15 * * * *`                | Today's kWh counters → `energy.pv.*` |
 | `detect-faults`    | `20 * * * *`                  | Run the fault list: resolve scope, measure, fold into episodes, reconcile, publish `fault.*` |

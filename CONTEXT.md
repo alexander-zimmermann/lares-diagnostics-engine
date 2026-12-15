@@ -188,7 +188,7 @@ _Avoid_: baseline, target value.
 
 A predicted series: forecast.solar's yield and Open-Meteo's weather, as
 the `forecast-solar` and `forecast-weather` jobs publish them — one
-message per pull, stored in `mcp_forecasts` by the lares pipeline — behind
+message per pull, stored in `forecast` by the lares pipeline — behind
 the prognosis addresses and the answers given through the MCP bridge. Never a
 fault reference; a fault judges in hindsight against what was measured.
 
