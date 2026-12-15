@@ -1,8 +1,9 @@
 """The satellite-radiation job, driven through its two outer ends.
 
-Open-Meteo is mocked with respx and the database is a recording
-connection, so every test asserts what a neighbour would see: the request
-that left, and the statement and rows that reached the table.
+Open-Meteo is mocked with respx, the database only says how far the stored
+series reaches, and the bus is a recording publisher, so every test asserts
+what a neighbour would see: the request that left, and the messages that
+went out for the lares `satellite_radiation` pipeline to store.
 """
 
 from __future__ import annotations
@@ -19,12 +20,13 @@ import respx
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-from lares_diagnostics_engine import satellite_radiation
+from lares_diagnostics_engine import nats_publisher, satellite_radiation
 from lares_diagnostics_engine.__main__ import main
 from lares_diagnostics_engine.config import Settings
 
 _BASE = "https://satellite-api.open-meteo.com/v1/archive"
 _TODAY = date(2026, 11, 29)
+_NOW = datetime(2026, 11, 29, 10, 25, 7, tzinfo=UTC)
 
 _SITE = """
 location: {latitude: 50.626, longitude: 6.024}
@@ -52,26 +54,30 @@ class _Cursor:
     def fetchone(self) -> dict[str, Any]:
         return {"newest": self._db.newest}
 
-    def executemany(self, sql: str, rows: list[tuple[Any, ...]]) -> None:
-        self._db.statements.append(sql)
-        self._db.rows.extend(rows)
-
 
 class _Database:
-    """What the table holds before the run, and what the run sent to it."""
+    """What the table holds before the run: its newest hour."""
 
     def __init__(self, newest: datetime | None = None) -> None:
         self.newest = newest
         self.read_models: list[tuple[Any, ...]] = []
-        self.statements: list[str] = []
-        self.rows: list[tuple[Any, ...]] = []
 
     def cursor(self) -> _Cursor:
         return _Cursor(self)
 
-    @contextmanager
-    def transaction(self) -> Iterator[None]:
-        yield
+
+class _Bus:
+    """What the run published: subject and payload, in order."""
+
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict[str, Any]]] = []
+
+    def publish(
+        self, _settings: Settings, subject: str, payload: dict[str, Any], *, stored: bool
+    ) -> None:
+        # Every hour is a value: it goes out through the stream that stores it.
+        assert stored
+        self.messages.append((subject, payload))
 
 
 @pytest.fixture
@@ -87,13 +93,17 @@ def settings(tmp_path: Path) -> Settings:
     )
 
 
-def _use(monkeypatch: pytest.MonkeyPatch, db: _Database) -> None:
+def _use(monkeypatch: pytest.MonkeyPatch, db: _Database) -> _Bus:
     @contextmanager
-    def write_connection(_settings: Settings) -> Iterator[_Database]:
+    def read_connection(_settings: Settings) -> Iterator[_Database]:
         yield db
 
-    monkeypatch.setattr(satellite_radiation, "write_connection", write_connection)
+    bus = _Bus()
+    monkeypatch.setattr(satellite_radiation, "read_connection", read_connection)
     monkeypatch.setattr(satellite_radiation, "_today", lambda: _TODAY)
+    monkeypatch.setattr(nats_publisher, "_now", lambda: _NOW)
+    monkeypatch.setattr(nats_publisher, "publish", bus.publish)
+    return bus
 
 
 type _Hour = tuple[str, float | None, float | None, float | None]
@@ -122,8 +132,7 @@ def _requests(router: respx.MockRouter) -> list[dict[str, str]]:
 def test_an_empty_table_is_filled_from_the_start_date_in_one_request(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db = _Database()
-    _use(monkeypatch, db)
+    bus = _use(monkeypatch, _Database())
     with respx.mock(assert_all_called=True) as router:
         router.get(_BASE).mock(return_value=_hours(("2025-09-01T12:00", 512.5, 640.0, 95.5)))
         assert satellite_radiation.run(settings, []) == 0
@@ -142,8 +151,21 @@ def test_an_empty_table_is_filled_from_the_start_date_in_one_request(
             "end_date": "2026-11-28",
         }
     ]
-    assert db.rows == [
-        (datetime(2025, 9, 1, 12, tzinfo=UTC), "eumetsat_sarah3", 512.5, 640.0, 95.5)
+    assert bus.messages == [
+        (
+            "pv.satellite_radiation",
+            {
+                "time": "2026-11-29T10:25:07+00:00",
+                "model": "eumetsat_sarah3",
+                "hours": {
+                    "2025-09-01T12:00:00+00:00": {
+                        "ghi_w_m2": 512.5,
+                        "dni_w_m2": 640.0,
+                        "dhi_w_m2": 95.5,
+                    }
+                },
+            },
+        )
     ]
 
 
@@ -190,11 +212,10 @@ def test_start_and_end_override_the_range(
     assert (request["start_date"], request["end_date"]) == ("2026-03-01", "2026-03-07")
 
 
-def test_an_hour_missing_a_component_is_not_stored_and_a_nightly_zero_is(
+def test_an_hour_missing_a_component_is_not_published_and_a_nightly_zero_is(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db = _Database()
-    _use(monkeypatch, db)
+    bus = _use(monkeypatch, _Database())
     with respx.mock() as router:
         router.get(_BASE).mock(
             return_value=_hours(
@@ -207,26 +228,34 @@ def test_an_hour_missing_a_component_is_not_stored_and_a_nightly_zero_is(
         )
         assert satellite_radiation.run(settings, []) == 0
 
-    assert db.rows == [
-        (datetime(2026, 11, 26, 3, tzinfo=UTC), "eumetsat_sarah3", 0.0, 0.0, 0.0),
-        (datetime(2026, 11, 26, 12, tzinfo=UTC), "eumetsat_sarah3", 145.5, 310.0, 60.5),
+    # The day whose only hour is not known yet sends nothing at all.
+    assert [payload["hours"] for _, payload in bus.messages] == [
+        {
+            "2026-11-26T03:00:00+00:00": {"ghi_w_m2": 0.0, "dni_w_m2": 0.0, "dhi_w_m2": 0.0},
+            "2026-11-26T12:00:00+00:00": {"ghi_w_m2": 145.5, "dni_w_m2": 310.0, "dhi_w_m2": 60.5},
+        }
     ]
 
 
-def test_a_repeated_hour_overwrites_itself_on_time_and_model(
+def test_a_pull_goes_out_one_utc_day_per_message_oldest_first(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db = _Database()
-    _use(monkeypatch, db)
+    # A first run backfills more than a year: no message outgrows the bus.
+    bus = _use(monkeypatch, _Database())
     with respx.mock() as router:
-        router.get(_BASE).mock(return_value=_hours(("2026-11-26T12:00", 145.5, 310.0, 60.5)))
+        router.get(_BASE).mock(
+            return_value=_hours(
+                ("2026-11-25T23:00", 0.0, 0.0, 0.0),
+                ("2026-11-26T00:00", 0.0, 0.0, 0.0),
+                ("2026-11-26T12:00", 145.5, 310.0, 60.5),
+            )
+        )
         assert satellite_radiation.run(settings, []) == 0
 
-    (statement,) = set(db.statements)
-    assert (
-        "INSERT INTO satellite_radiation (time, model, ghi_w_m2, dni_w_m2, dhi_w_m2)" in statement
-    )
-    assert "ON CONFLICT (time, model) DO UPDATE" in statement
+    assert [(subject, list(payload["hours"])) for subject, payload in bus.messages] == [
+        ("pv.satellite_radiation", ["2026-11-25T23:00:00+00:00"]),
+        ("pv.satellite_radiation", ["2026-11-26T00:00:00+00:00", "2026-11-26T12:00:00+00:00"]),
+    ]
 
 
 def test_an_end_before_the_start_is_refused(settings: Settings) -> None:
@@ -234,14 +263,13 @@ def test_an_end_before_the_start_is_refused(settings: Settings) -> None:
         satellite_radiation.run(settings, ["--start", "2026-03-07", "--end", "2026-03-01"])
 
 
-def test_a_failed_pull_stores_nothing_and_fails_the_job(
+def test_a_failed_pull_publishes_nothing_and_fails_the_job(
     settings: Settings,
     base_env: pytest.MonkeyPatch,
     spans: InMemorySpanExporter,
 ) -> None:
     base_env.setenv("MCP_SITE_FILE", settings.site_file)
-    db = _Database()
-    _use(base_env, db)
+    bus = _use(base_env, _Database())
     with respx.mock() as router:
         router.get(_BASE).mock(return_value=httpx.Response(502))
         # The CronJob exits non-zero, and the run's trace says why.
@@ -250,4 +278,4 @@ def test_a_failed_pull_stores_nothing_and_fails_the_job(
     (root,) = [s for s in spans.get_finished_spans() if s.parent is None]
     assert root.name == "satellite-radiation"
     assert root.status.status_code is StatusCode.ERROR
-    assert db.rows == []
+    assert bus.messages == []

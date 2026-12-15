@@ -64,9 +64,10 @@ deleted. The files stay the truth, the engine never reads a copy back.
 
 The kWh a fault that judges planes expects of each plane per UTC day, in
 `pv_expected_yield`, for the panel that holds the yield against it. Every
-run of that fault recomputes it over the whole stored satellite series,
-so it follows the site and the references as they are now; a dry run and
-a **back-test** leave it alone.
+run of that fault recomputes it over the whole stored satellite series
+and publishes it as one message on `pv.expected_yield`; the lares pipeline
+makes the table equal to the message, so it follows the site and the
+references as they are now. A dry run and a **back-test** publish nothing.
 
 ## Plane
 
@@ -186,8 +187,9 @@ _Avoid_: baseline, target value.
 ## Forecast
 
 A predicted series: forecast.solar's yield and Open-Meteo's weather, as
-the `forecast-solar` and `forecast-weather` jobs store them, behind the
-prognosis addresses and the answers given through the MCP bridge. Never a
+the `forecast-solar` and `forecast-weather` jobs publish them — one
+message per pull, stored in `mcp_forecasts` by the lares pipeline — behind
+the prognosis addresses and the answers given through the MCP bridge. Never a
 fault reference; a fault judges in hindsight against what was measured.
 
 _Avoid_: prediction.

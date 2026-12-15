@@ -253,7 +253,7 @@ _PLANES_SITE = _SITE.replace("kwp: 6.435", "kwp: 6.435, ac_limit_kw: 3.68")
         (["detect-faults", "--dry-run"], ["run"]),
     ],
 )
-def test_what_a_plane_fault_expected_is_stored_after_its_run_but_not_on_a_dry_run(
+def test_what_a_plane_fault_expected_is_published_after_its_run_but_not_on_a_dry_run(
     job_env: pytest.MonkeyPatch, tmp_path: Path, argv: list[str], written: list[str]
 ) -> None:
     (tmp_path / "faults.yaml").write_text(_PLANES_FAULT, encoding="utf-8")
@@ -263,12 +263,12 @@ def test_what_a_plane_fault_expected_is_stored_after_its_run_but_not_on_a_dry_ru
     def run_subjects(*_: Any, **__: Any) -> None:
         order.append("run")
 
-    def write_expected_yield(_read: Any, _write: Any, _site: Site, fault: Fault) -> None:
+    def publish_expectation(_settings: Any, _read: Any, _site: Site, fault: Fault) -> None:
         order.append(f"expected {fault.name}")
 
     job_env.setattr(detect_faults, "run_subjects", run_subjects)
     job_env.setattr(detect_faults, "read_connection", _no_database)
-    job_env.setattr(detect_faults, "write_expected_yield", write_expected_yield)
+    job_env.setattr(detect_faults, "publish_expectation", publish_expectation)
 
     assert main(argv) == 0
 
