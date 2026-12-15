@@ -4,7 +4,7 @@ Personal-Plus tier supports multiple planes in a single request, so the
 planes the site file declares fit one hourly call. Each pull goes out as
 one message on ``forecast.pv.series``: the power curve with
 model=`forecast_solar`, metric=`pv_production` (watts). The lares
-``forecast`` pipeline stores it in ``mcp_forecasts``, one row per
+``forecast`` pipeline stores it in the table ``forecast``, one row per
 ``(forecast_for, source, metric, model)``, so a re-pull during the same
 hour overwrites the existing forecast instead of creating a duplicate.
 

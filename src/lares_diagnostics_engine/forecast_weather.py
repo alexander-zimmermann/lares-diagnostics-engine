@@ -6,7 +6,7 @@ falling back to ICON-EU/global) which covers the homelab (Eupen, BE,
 ~15 km from the German border) at high resolution. Each pull goes out
 as one message on ``forecast.weather.series``: five metrics per hour,
 with model=`open_meteo`, source=`open_meteo`. The lares ``forecast``
-pipeline stores them in ``mcp_forecasts``, one row per
+pipeline stores them in the table ``forecast``, one row per
 ``(forecast_for, source, metric, model)``, so an hourly re-pull
 overwrites the existing forecast instead of duplicating it.
 
@@ -40,7 +40,7 @@ SOURCE = "open_meteo"
 MODEL = "open_meteo"
 SUBJECT = "forecast.weather.series"
 
-# Open-Meteo hourly field -> normalised metric stored in mcp_forecasts.
+# Open-Meteo hourly field -> normalised metric stored in `forecast`.
 # The mapping is code-level (it drives parsing), not config — the set of
 # metrics is stable and tied to the request below.
 METRIC_MAP: dict[str, str] = {

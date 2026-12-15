@@ -847,7 +847,7 @@ def forecast_curve(
     """
     rows = conn.execute(
         """
-        SELECT forecast_for, forecast_value FROM mcp_forecasts
+        SELECT forecast_for, forecast_value FROM forecast
         WHERE source = %(source)s AND metric = %(metric)s AND model = %(model)s
           AND forecast_for >= %(start)s AND forecast_value IS NOT NULL
         ORDER BY forecast_for
@@ -1036,7 +1036,7 @@ def satellite_newest_day(conn: psycopg.Connection[DictRow]) -> datetime | None:
 
 
 # How far back each expectation's stored series reaches — what bounds a
-# back-test of the shape. `mcp_forecasts` keeps 90 days; the satellite
+# back-test of the shape. `forecast` keeps 90 days; the satellite
 # series is kept three years, and the hourly inverter aggregate serves the
 # counters past the raw tables' year.
 FORECAST_HISTORY = timedelta(days=90)
