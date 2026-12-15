@@ -1,7 +1,7 @@
-"""Settings for the lares-diagnostics-engine jobs (forecast pulls +
-energy balance). MCP_-prefixed env vars kept as the de-facto homelab
-convention — same SealedSecrets and Kyverno-clone topology the MCP
-server uses already inject these into the namespace.
+"""Settings for the lares-diagnostics-engine jobs. MCP_-prefixed env vars
+kept as the de-facto homelab convention — same SealedSecrets and
+Kyverno-clone topology the MCP server uses already inject these into the
+namespace.
 """
 
 from __future__ import annotations
@@ -25,9 +25,9 @@ class Settings(BaseSettings):
     db_port: int = 5432
     db_name: str
     # Settings() validates db_username/password as required at construct
-    # time even though most jobs only ever open the *write* connection —
-    # this keeps the SealedSecret topology identical between the MCP
-    # server and the jobs image.
+    # time even though a pull job may open no connection at all — this
+    # keeps the SealedSecret topology identical between the MCP server and
+    # the jobs image.
     db_username: str = ""
     db_password: str = Field(default="", repr=False)
     db_username_file: str | None = None
@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     faults_file: str = "/etc/lares-diagnostics-engine/faults.yaml"
     site_file: str = "/etc/lares-diagnostics-engine/site.yaml"
 
-    # NATS — jobs publish their results on `forecast.pv.*` / `energy.pv.*`.
+    # NATS — every job publishes what it fetched or computed.
     nats_servers: str | None = None
     nats_user: str | None = None
     nats_password: str = Field(default="", repr=False)

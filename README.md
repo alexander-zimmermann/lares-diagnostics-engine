@@ -19,14 +19,21 @@ log records and tests use those names.
 TSDB (hourly aggregates, ga_catalog) ─┐
 faults.yaml + site.yaml (lares)       ├─► lares-diagnostics-engine
 api.forecast.solar / api.open-meteo   ┘     │
-                                            ├─► TSDB (mcp_forecasts, satellite_radiation, episodes, declared copies, pv_expected_yield)
+                                            ├─► TSDB (episodes, declared copies)
                                             ▼
-                             NATS (forecast.pv.*, energy.pv.*, fault.*)
+                             NATS (forecast.*, pv.*, energy.pv.*, fault.*, episode.*)
                                             │
+                                            ├─► redpanda-connect ─► TSDB (mcp_forecasts, satellite_radiation, pv_expected_yield) + parquet archive
                                             ▼
                              knx-nats-bridge (writer rules) ─► KNX GA ─► Basalte
                                              3 = push · 1–2 = indicator · 0 = clear · e-mail for all
 ```
+
+What the engine fetches or computes is a value, and a value takes the
+house's one path: the engine publishes it, and the lares pipelines write
+it to TimescaleDB and the parquet archive. The engine inserts only the
+records it reads back and updates itself — the episodes and its read
+cursor — and the declared copies.
 
 Downstream of the episodes: lares-mcp-bridge lists them and takes the
 binary verdict ("real" / "nonsense") per episode; the Grafana
@@ -42,9 +49,9 @@ lares-diagnostics-engine <subcommand>
 
 | Subcommand         | Schedule (Kubernetes CronJob) | What it does |
 |--------------------|-------------------------------|--------------|
-| `forecast-solar`   | `15 * * * *`                  | Pull PV forecast → `mcp_forecasts`, publish `forecast.pv.*` |
-| `forecast-weather` | `20 * * * *`                  | Pull Open-Meteo (ICON) forecast → `mcp_forecasts` |
-| `satellite-radiation` | `25 * * * *`               | Pull what the satellite saw of the sky over the site: global, direct and diffuse irradiance (Open-Meteo, SARAH-3) → `satellite_radiation` |
+| `forecast-solar`   | `15 * * * *`                  | Pull PV forecast → `forecast.pv.series` (stored in `mcp_forecasts`), and its four scalars on `forecast.pv.*` |
+| `forecast-weather` | `20 * * * *`                  | Pull Open-Meteo (ICON) forecast → `forecast.weather.series` (stored in `mcp_forecasts`) |
+| `satellite-radiation` | `25 * * * *`               | Pull what the satellite saw of the sky over the site: global, direct and diffuse irradiance (Open-Meteo, SARAH-3) → `pv.satellite_radiation` (stored in `satellite_radiation`) |
 | `energy-balance`   | `*/15 * * * *`                | Today's kWh counters → `energy.pv.*` |
 | `detect-faults`    | `20 * * * *`                  | Run the fault list: resolve scope, measure, fold into episodes, reconcile, publish `fault.*` |
 
@@ -57,16 +64,27 @@ copies what the files declare into the database, so a panel can join on
 it: the site's planes into `pv_planes`, every fault's references into
 `fault_references`. Rows that are no longer declared are deleted.
 
-A fault that judges each plane against the satellite's sky also stores
-what it expects: after its run (not a dry run) `pv_expected_yield` holds
-the expected kWh per plane and UTC day, recomputed over the whole stored
-series, so the table always follows the files as they are now.
+A fault that judges each plane against the satellite's sky also
+publishes what it expects: after its run (not a dry run) one message on
+`pv.expected_yield` holds the expected kWh per plane and UTC day,
+recomputed over the whole stored series. The lares pipeline makes
+`pv_expected_yield` equal to it, so the table always follows the files as
+they are now.
+
+Each pull is one message — a forecast with every instant it covers
+(`{"time", "source", "model", "series": {instant: {metric: value}}}`), the
+satellite's hours one message per UTC day (`{"time", "model", "hours":
+{hour: {"ghi_w_m2", "dni_w_m2", "dhi_w_m2"}}}`), the expectation as
+`{"time", "fault", "planes": {plane: {day: kWh}}}`. `time` is when it was
+pulled or computed. These messages go out through JetStream and wait for
+the acknowledgement of the stream that keeps them (`FORECAST`, `PV`): a
+publish the bus refuses or no stream stores fails the job.
 
 `satellite-radiation` pulls from its newest stored hour minus three days
 up to yesterday, so a run that was missed is made up by the next one; an
 empty table starts at `MCP_SATELLITE_RADIATION_START_DATE` (default
 `2025-09-01`). `--start` / `--end` (`YYYY-MM-DD`) re-pull a chosen range.
-Hours SARAH-3 has not delivered yet are not stored.
+Hours SARAH-3 has not delivered yet are not published.
 
 ## Fault detection
 
@@ -260,10 +278,10 @@ why, and what the single-pass window does and does not promise.
 
 All `MCP_*` env vars (kept for compatibility with the existing
 SealedSecret + Kyverno-clone topology shared with lares-mcp-bridge). Every
-job reads the site file at `MCP_SITE_FILE`; `detect-faults` additionally
-needs the write credentials (`MCP_DB_WRITE_*`: episodes, `fault_cursors`, the declared copies and `pv_expected_yield`),
-`MCP_FAULTS_FILE` and a NATS identity for `fault.*`; `satellite-radiation`
-writes `satellite_radiation` with the same credentials. See
+job reads the site file at `MCP_SITE_FILE` and needs a NATS identity
+(`MCP_NATS_*`) for what it publishes; `detect-faults` additionally
+needs the write credentials (`MCP_DB_WRITE_*`: episodes, `fault_cursors` and the declared copies)
+and `MCP_FAULTS_FILE`. No other job writes to the database. See
 [config.py](src/lares_diagnostics_engine/config.py) for the full list.
 
 Tracing is on when `MCP_TRACING_ENDPOINT` names the OTLP/HTTP collector
@@ -297,7 +315,10 @@ Traces are read off an in-memory exporter: one root per CLI run with a span
 per fault (`test_subcommands`), `traceparent` on every publish
 (`test_nats_publisher`), and the run's trace id handed to the store
 (`test_runner`) and stamped on the rows that run changed
-(`test_episode_store`). The declared copies and the stored expectation are
-read off a recording connection (`test_declared_copies`, `test_expected_yield`).
+(`test_episode_store`). The declared copies are read off a recording
+connection (`test_declared_copies`); what a pull job or the stored
+expectation publishes is read off the patched publisher
+(`test_forecast_solar`, `test_forecast_weather`, `test_satellite_radiation`,
+`test_expected_yield`).
 Delivery is not tested here — the writer rules are tested in the bridge
 repo.

@@ -1141,7 +1141,8 @@ WEATHER_HISTORY = timedelta(days=90)
 
 def rain_frontier(conn: psycopg.Connection[DictRow]) -> datetime | None:
     """The 'now' the rain signal is measured against: the channel
-    aggregate's frontier, held back to the hour the weather job last wrote.
+    aggregate's frontier, held back to the hour of the newest stored pull
+    of the weather job.
 
     The weather is a second clock. Every other signal reads the source its
     frontier comes from, so a stalled source freezes the picture; here a

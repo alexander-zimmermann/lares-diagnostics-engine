@@ -1,18 +1,20 @@
 """Unit tests for the Open-Meteo weather forecast job.
 
-Network calls are mocked with respx; DB writes are not exercised here
-(integration via the cluster smoke test after deploy).
+Network calls are mocked with respx, and the bus is the patched publisher:
+a run is asserted by the one message that leaves it.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
 import respx
 
-from lares_diagnostics_engine import forecast_weather
+from lares_diagnostics_engine import forecast_weather, nats_publisher
 from lares_diagnostics_engine.config import Settings
 from lares_diagnostics_engine.site import Location, Plane, Site
 
@@ -110,3 +112,55 @@ def test_parse_rows_skips_nulls() -> None:
     rows = forecast_weather._parse_rows(payload["hourly"])  # type: ignore[arg-type]
     temps = [r for r in rows if r[1] == "temperature"]
     assert temps == [(datetime(2026, 6, 20, 1, 0, tzinfo=UTC), "temperature", 14.0)]
+
+
+def test_a_pull_goes_out_as_one_series_on_the_bus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site.yaml"
+    site.write_text(
+        "location: {latitude: 50.626, longitude: 6.024}\n"
+        "timezone: Europe/Berlin\n"
+        "pv:\n"
+        "  planes:\n"
+        "    West: {inverter_id: 1, inverter_serial: SN-1, tilt: 17, azimuth: 129, kwp: 6.435}\n",
+        encoding="utf-8",
+    )
+    settings = _settings()
+    settings.site_file = str(site)
+    monkeypatch.setattr(
+        nats_publisher, "_now", lambda: datetime(2026, 6, 19, 23, 20, 4, tzinfo=UTC)
+    )
+    payload = _hourly_payload()
+    # A model gap: the hour simply lacks that metric.
+    payload["hourly"]["wind_speed_10m"] = [3.4, None]  # type: ignore[index]
+
+    with respx.mock() as router, patch.object(nats_publisher, "publish") as pub:
+        router.get(settings.forecast_weather_base_url).mock(
+            return_value=httpx.Response(200, json=payload)
+        )
+        assert forecast_weather.run(settings, []) == 0
+
+    (call,) = pub.call_args_list
+    assert call.args[1] == "forecast.weather.series"
+    assert call.kwargs == {"stored": True}
+    assert call.args[2] == {
+        "time": "2026-06-19T23:20:04+00:00",
+        "source": "open_meteo",
+        "model": "open_meteo",
+        "series": {
+            "2026-06-20T00:00:00+00:00": {
+                "temperature": 15.5,
+                "cloud_cover": 40.0,
+                "precipitation": 0.0,
+                "solar_radiation": 0.0,
+                "wind_speed": 3.4,
+            },
+            "2026-06-20T01:00:00+00:00": {
+                "temperature": 14.0,
+                "cloud_cover": 90.0,
+                "precipitation": 1.2,
+                "solar_radiation": 0.0,
+            },
+        },
+    }

@@ -1,16 +1,17 @@
 """Pull hour-by-hour PV-production forecast from api.forecast.solar.
 
 Personal-Plus tier supports multiple planes in a single request, so the
-planes the site file declares fit one hourly call. Forecast values land in
-``mcp_forecasts`` with model=`forecast_solar`, metric=`pv_production`
-(watts). Each row is keyed on ``(forecast_for, source, metric, model)``
-so a re-pull during the same hour overwrites the existing forecast
-instead of creating a duplicate.
+planes the site file declares fit one hourly call. Each pull goes out as
+one message on ``forecast.pv.series``: the power curve with
+model=`forecast_solar`, metric=`pv_production` (watts). The lares
+``forecast`` pipeline stores it in ``mcp_forecasts``, one row per
+``(forecast_for, source, metric, model)``, so a re-pull during the same
+hour overwrites the existing forecast instead of creating a duplicate.
 
 The API returns naive local timestamps in the account's timezone — the
 site's, which the account must be set to; they are converted to UTC-aware
-datetimes before insert so ``forecast_for`` (TIMESTAMPTZ) lines up
-with the other forecasts in the same table.
+datetimes before the publish so ``forecast_for`` lines up with the other
+forecasts in the same table.
 
 Comparing actual production against this forecast is a fault of kind
 deviation-from-expectation, declared in the fault list — not a job here.
@@ -25,11 +26,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
-import psycopg
 
 from . import nats_publisher
 from .config import Settings
-from .db_write import write_connection
 from .logging_setup import get_logger
 from .site import Site
 
@@ -41,10 +40,12 @@ MODEL = "forecast_solar"
 
 HTTP_TIMEOUT_S = 30.0
 
-# Bridge writer-rules (knx-nats-bridge) map these onto KNX 15/4/70..73:
+# Bridge writer-rules (knx-nats-bridge) map the scalars onto KNX 15/4/70..73:
 # today_kwh→70, remaining_kwh→71, tomorrow_kwh→72 (DPT 13.013 kWh),
 # now_watts→73 (DPT 14.056 W). Keep the keys stable — the rules pin them.
 FORECAST_SUBJECT_PREFIX = "forecast.pv"
+# The power curve of a pull, beside its scalars.
+SERIES_SUBJECT = f"{FORECAST_SUBJECT_PREFIX}.series"
 
 
 def _build_url(settings: Settings, site: Site) -> str:
@@ -84,7 +85,7 @@ def _fetch_result(url: str) -> dict[str, Any]:
 
 
 def _watts_from_result(result: dict[str, Any]) -> dict[str, float]:
-    """Extract the ``result.watts`` mapping (instant → W) for TSDB insert."""
+    """Extract the ``result.watts`` mapping (instant → W), the curve to publish."""
     watts = result.get("watts") or {}
     if not isinstance(watts, dict):
         raise ValueError(f"forecast.solar 'result.watts' not a dict: {watts!r}")
@@ -94,28 +95,8 @@ def _watts_from_result(result: dict[str, Any]) -> dict[str, float]:
 def _to_utc(ts_str: str, tz_name: str) -> datetime:
     """forecast.solar emits naive ``YYYY-MM-DD HH:MM:SS`` strings in the
     account's local timezone — attach it, then convert to UTC so the
-    TIMESTAMPTZ insert is unambiguous regardless of the session TZ."""
+    instant is unambiguous wherever it is read."""
     return datetime.fromisoformat(ts_str).replace(tzinfo=ZoneInfo(tz_name)).astimezone(UTC)
-
-
-def _insert_forecasts(conn: psycopg.Connection[Any], watts: dict[str, float], tz_name: str) -> int:
-    sql = """
-        INSERT INTO mcp_forecasts (
-            forecast_for, source, metric, model,
-            forecast_value, forecast_lower, forecast_upper
-        )
-        VALUES (%s, %s, %s, %s, %s, NULL, NULL)
-        ON CONFLICT (forecast_for, source, metric, model) DO UPDATE
-        SET forecast_value = EXCLUDED.forecast_value,
-            created_at     = now()
-    """
-    rows = 0
-    with conn.cursor() as cur:
-        for ts_str, value in watts.items():
-            forecast_for = _to_utc(ts_str, tz_name)
-            cur.execute(sql, (forecast_for, SOURCE, METRIC, MODEL, value))
-            rows += 1
-    return rows
 
 
 def _compute_scalars(
@@ -170,11 +151,8 @@ def _compute_scalars(
 
 def _publish_scalars(settings: Settings, scalars: dict[str, float]) -> None:
     """Best-effort publish of each scalar to ``forecast.pv.<key>`` as
-    ``{"value": …}``. A NATS outage (or NATS not configured for this job)
-    must not fail the run — the forecast is already in TSDB."""
-    if not settings.nats_servers:
-        log.info("forecast_solar_nats_skip", reason="MCP_NATS_SERVERS not set")
-        return
+    ``{"value": …}``. A scalar that fails must not fail the run — the
+    series it is derived from is already on the bus."""
     for key, value in scalars.items():
         subject = f"{FORECAST_SUBJECT_PREFIX}.{key}"
         try:
@@ -201,15 +179,19 @@ def run(settings: Settings, _argv: Sequence[str]) -> int:
     if not watts:
         log.warning("forecast_solar_empty_response", url=safe_url)
         return 0
-    with write_connection(settings) as conn:
-        inserted = _insert_forecasts(conn, watts, site.timezone)
+    nats_publisher.publish_forecast_series(
+        settings,
+        SERIES_SUBJECT,
+        source=SOURCE,
+        model=MODEL,
+        values=[(_to_utc(ts_str, site.timezone), METRIC, value) for ts_str, value in watts.items()],
+    )
     scalars = _compute_scalars(result, site.timezone)
     _publish_scalars(settings, scalars)
     log.info(
         "forecast_solar_done",
         url=safe_url,
         points=len(watts),
-        upserted=inserted,
         scalars=scalars,
     )
     return 0

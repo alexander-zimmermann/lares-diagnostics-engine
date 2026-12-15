@@ -3,21 +3,21 @@
 Open-Meteo is keyless and public. We request the DWD ICON model
 (``icon_seamless``: ICON-D2 ~2 km over Central Europe, seamlessly
 falling back to ICON-EU/global) which covers the homelab (Eupen, BE,
-~15 km from the German border) at high resolution. Five hourly metrics
-land in ``mcp_forecasts`` with model=`open_meteo`, source=`open_meteo`,
-one row per ``(forecast_for, metric)``, keyed on
-``(forecast_for, source, metric, model)`` so an hourly re-pull
+~15 km from the German border) at high resolution. Each pull goes out
+as one message on ``forecast.weather.series``: five metrics per hour,
+with model=`open_meteo`, source=`open_meteo`. The lares ``forecast``
+pipeline stores them in ``mcp_forecasts``, one row per
+``(forecast_for, source, metric, model)``, so an hourly re-pull
 overwrites the existing forecast instead of duplicating it.
 
 Unlike forecast.solar, Open-Meteo returns parallel arrays: ``hourly.time``
 plus one array per metric. We request ``timezone=UTC`` so the timestamps
-are already UTC — no local-tz conversion needed before the TIMESTAMPTZ
-insert.
+are already UTC — no local-tz conversion needed.
 
-The persisted weather (vs an in-process cache) is what lets the MCP
-server's get_weather_forecast tool read back a stable 48 h horizon, and
-gives the deviation-from-expectation faults a reference to compare
-against.
+The stored weather is what lets the MCP server's get_weather_forecast
+tool read back a stable 48 h horizon, and gives the
+deviation-from-expectation faults a reference to compare against; a
+reader of the current forecast takes the last message off the bus.
 """
 
 from __future__ import annotations
@@ -28,10 +28,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import psycopg
 
+from . import nats_publisher
 from .config import Settings
-from .db_write import write_connection
 from .logging_setup import get_logger
 from .site import Site
 
@@ -39,6 +38,7 @@ log = get_logger(__name__)
 
 SOURCE = "open_meteo"
 MODEL = "open_meteo"
+SUBJECT = "forecast.weather.series"
 
 # Open-Meteo hourly field -> normalised metric stored in mcp_forecasts.
 # The mapping is code-level (it drives parsing), not config — the set of
@@ -97,27 +97,6 @@ def _parse_rows(hourly: dict[str, list[Any]]) -> list[tuple[datetime, str, float
     return rows
 
 
-def _insert_forecasts(
-    conn: psycopg.Connection[Any], rows: list[tuple[datetime, str, float]]
-) -> int:
-    sql = """
-        INSERT INTO mcp_forecasts (
-            forecast_for, source, metric, model,
-            forecast_value, forecast_lower, forecast_upper
-        )
-        VALUES (%s, %s, %s, %s, %s, NULL, NULL)
-        ON CONFLICT (forecast_for, source, metric, model) DO UPDATE
-        SET forecast_value = EXCLUDED.forecast_value,
-            created_at     = now()
-    """
-    inserted = 0
-    with conn.cursor() as cur:
-        for forecast_for, metric, value in rows:
-            cur.execute(sql, (forecast_for, SOURCE, metric, MODEL, value))
-            inserted += 1
-    return inserted
-
-
 def run(settings: Settings, _argv: Sequence[str]) -> int:
     try:
         params = _build_params(settings, Site.load(Path(settings.site_file)))
@@ -134,14 +113,15 @@ def run(settings: Settings, _argv: Sequence[str]) -> int:
     if not rows:
         log.warning("forecast_weather_empty_response", url=base_url)
         return 0
-    with write_connection(settings) as conn:
-        inserted = _insert_forecasts(conn, rows)
+    nats_publisher.publish_forecast_series(
+        settings, SUBJECT, source=SOURCE, model=MODEL, values=rows
+    )
     log.info(
         "forecast_weather_done",
         url=base_url,
         model=settings.forecast_weather_model,
         hours=len(hourly["time"]),
         metrics=len(METRIC_MAP),
-        upserted=inserted,
+        published=len(rows),
     )
     return 0

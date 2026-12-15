@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from nats.js.errors import NoStreamResponseError
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -103,8 +104,13 @@ class _FakeClient:
         self._refusal = refusal
         self.error_cb: Any = None
         self.published: list[tuple[str, bytes, dict[str, str] | None]] = []
+        self.stored: list[tuple[str, bytes, dict[str, str] | None]] = []
+        self.stream_missing = False
         self.flushed = False
         self.closed = False
+
+    def jetstream(self) -> _FakeClient:
+        return _FakeJetStream(self)  # type: ignore[return-value]
 
     async def publish(
         self, subject: str, body: bytes, headers: dict[str, str] | None = None
@@ -120,6 +126,25 @@ class _FakeClient:
 
     async def close(self) -> None:
         self.closed = True
+
+
+class _FakeJetStream:
+    """The stream side of the connection: a publish is acknowledged by the
+    stream that stored it, or fails when none did."""
+
+    def __init__(self, client: _FakeClient) -> None:
+        self._client = client
+
+    async def publish(
+        self,
+        subject: str,
+        body: bytes,
+        headers: dict[str, str] | None = None,
+        **_kwargs: Any,
+    ) -> None:
+        if self._client.stream_missing:
+            raise NoStreamResponseError
+        self._client.stored.append((subject, body, headers))
 
 
 def _with_bus(refusal: Exception | None) -> tuple[Any, _FakeClient]:
@@ -158,6 +183,48 @@ def test_an_accepted_publish_goes_out_and_the_connection_closes() -> None:
     assert json.loads(body) == {"episode_id": 15510}
     assert client.flushed is True
     assert client.closed is True
+
+
+def test_a_value_is_published_through_the_stream_that_stores_it(
+    spans: InMemorySpanExporter,
+) -> None:
+    # A value reaches the database only through the stream the lares
+    # pipeline reads, so its publish waits for that stream's acknowledgement.
+    connect, client = _with_bus(None)
+    with patch.object(nats_publisher.nats, "connect", connect):
+        publish(_settings(), "forecast.weather.series", {"series": {}}, stored=True)
+    ((subject, body, headers),) = client.stored
+    assert subject == "forecast.weather.series"
+    assert json.loads(body) == {"series": {}}
+    assert headers == {"traceparent": _traceparent(_producer(spans))}
+    assert client.published == []
+    assert client.closed is True
+
+
+def test_a_value_no_stream_stores_fails_the_publish() -> None:
+    # Without a stream on the subject the message is gone the moment it is
+    # sent; the job must not report a pull it has lost.
+    connect, client = _with_bus(None)
+    client.stream_missing = True
+    with (
+        patch.object(nats_publisher.nats, "connect", connect),
+        pytest.raises(NoStreamResponseError),
+    ):
+        publish(_settings(), "pv.expected_yield", {"planes": {}}, stored=True)
+    assert client.closed is True
+
+
+def test_a_refused_value_names_the_refusal_not_the_missing_answer() -> None:
+    # A subject the nkey may not publish on is never answered by a stream.
+    connect, client = _with_bus(
+        PermissionError('nats: Permissions Violation for Publication to "pv.expected_yield"')
+    )
+    client.stream_missing = True
+    with (
+        patch.object(nats_publisher.nats, "connect", connect),
+        pytest.raises(PublishRejectedError, match="pv.expected_yield"),
+    ):
+        publish(_settings(), "pv.expected_yield", {"planes": {}}, stored=True)
 
 
 def _producer(spans: InMemorySpanExporter) -> ReadableSpan:

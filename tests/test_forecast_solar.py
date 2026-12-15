@@ -1,7 +1,7 @@
 """Unit tests for the Forecast.Solar job.
 
-Network calls are mocked with respx; DB writes are not exercised here
-(integration via the cluster smoke test after deploy).
+Network calls are mocked with respx, and the bus is the patched publisher:
+a run is asserted by the messages that leave it.
 """
 
 from __future__ import annotations
@@ -199,13 +199,6 @@ def test_compute_scalars_partial_response() -> None:
     assert set(scalars) == {"now_watts"}
 
 
-def test_publish_scalars_skips_without_nats() -> None:
-    s = _settings()  # nats_servers is None
-    with patch.object(nats_publisher, "publish") as pub:
-        forecast_solar._publish_scalars(s, {"today_kwh": 31.0})
-    pub.assert_not_called()
-
-
 def test_publish_scalars_publishes_each_subject() -> None:
     s = _settings()
     s.nats_servers = "nats://localhost:4222"
@@ -216,3 +209,49 @@ def test_publish_scalars_publishes_each_subject() -> None:
     assert subjects == {"forecast.pv.today_kwh", "forecast.pv.now_watts"}
     payloads = [call.args[2] for call in pub.call_args_list]
     assert {"value": 31.0} in payloads
+
+
+def test_a_pull_goes_out_as_one_series_before_its_scalars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = _settings(site_file=str(_site_file(tmp_path)))
+    s.nats_servers = "nats://localhost:4222"
+    monkeypatch.setattr(
+        nats_publisher, "_now", lambda: datetime(2026, 12, 15, 10, 15, 3, tzinfo=UTC)
+    )
+    # Naive stamps in the account's timezone, winter time: UTC+1.
+    result = {"watts": {"2026-12-15 08:31:00": 0, "2026-12-15 09:00:00": 412}}
+
+    with (
+        patch.object(forecast_solar, "_fetch_result", return_value=result),
+        patch.object(nats_publisher, "publish") as pub,
+    ):
+        assert forecast_solar.run(s, []) == 0
+
+    first, *scalars = pub.call_args_list
+    assert first.args[1] == "forecast.pv.series"
+    assert first.kwargs == {"stored": True}
+    assert first.args[2] == {
+        "time": "2026-12-15T10:15:03+00:00",
+        "source": "forecast_solar",
+        "model": "forecast_solar",
+        "series": {
+            "2026-12-15T07:31:00+00:00": {"pv_production": 0.0},
+            "2026-12-15T08:00:00+00:00": {"pv_production": 412.0},
+        },
+    }
+    assert {call.args[1] for call in scalars} == {"forecast.pv.now_watts"}
+
+
+def test_a_series_the_bus_refuses_fails_the_run(tmp_path: Path) -> None:
+    # The bus is the only way into the database: a lost series is a failed job.
+    s = _settings(site_file=str(_site_file(tmp_path)))
+    s.nats_servers = "nats://localhost:4222"
+    result = {"watts": {"2026-12-15 09:00:00": 412}}
+
+    with (
+        patch.object(forecast_solar, "_fetch_result", return_value=result),
+        patch.object(nats_publisher, "publish", side_effect=nats_publisher.PublishRejectedError),
+        pytest.raises(nats_publisher.PublishRejectedError),
+    ):
+        forecast_solar.run(s, [])
