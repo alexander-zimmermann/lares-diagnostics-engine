@@ -146,46 +146,15 @@ def apply(
     the wall time of that run: episodes are told in frontier time, and how
     long a trace or a log line is kept counts from when the run ran.
 
+    Rows that end are written before rows that open: a subject holds one
+    open episode at most, and one plan can end the stored one and start
+    the next.
+
     What comes back are the episode events this call actually wrote, each
     with the id of the row it hangs under — the new ones, and nothing a
     previous run already recorded.
     """
     recorded: list[EpisodeEvent] = []
-    for episode in inserts:
-        entity = entity_of(episode)
-        inserted = conn.execute(
-            """
-            INSERT INTO episodes (fault, subject, entity_kind, entity_ref,
-                                  started_at, last_seen_at,
-                                  ended_at, severity, peak_score, fingerprint,
-                                  externally_delivered, trace_id, traced_at)
-            VALUES (%(fault)s, %(subject)s, %(entity_kind)s, %(entity_ref)s,
-                    %(started_at)s, %(last_seen_at)s,
-                    %(ended_at)s, %(severity)s, %(peak_score)s, %(fingerprint)s,
-                    %(externally_delivered)s, %(trace_id)s, now())
-            RETURNING id
-            """,
-            {
-                "fault": fault_name,
-                "subject": episode.subject,
-                "entity_kind": entity.kind if entity else None,
-                "entity_ref": entity.ref if entity else None,
-                "started_at": episode.started_at,
-                "last_seen_at": episode.last_seen_at,
-                "ended_at": episode.ended_at,
-                "severity": episode.severity,
-                "peak_score": episode.peak_score,
-                "fingerprint": fingerprint,
-                "externally_delivered": externally_delivered,
-                "trace_id": trace_id,
-            },
-        ).fetchone()
-        if inserted is None:  # INSERT … RETURNING always yields the row
-            raise RuntimeError(f"episode insert for {episode.subject} returned no id")
-        _write_evidence(conn, inserted["id"], episode)
-        recorded += _record_events(
-            conn, inserted["id"], fault_name, episode.subject, episode.events
-        )
     for episode_id, episode in updates:
         # The row joined to itself hands back the severity it had before.
         before = conn.execute(
@@ -236,6 +205,42 @@ def apply(
             fault_name,
             closed["subject"],
             (NotificationEvent(EventKind.ENDED, ended_at, CLEAR),),
+        )
+    # Last: by now no subject holds an open row this plan has ended.
+    for episode in inserts:
+        entity = entity_of(episode)
+        inserted = conn.execute(
+            """
+            INSERT INTO episodes (fault, subject, entity_kind, entity_ref,
+                                  started_at, last_seen_at,
+                                  ended_at, severity, peak_score, fingerprint,
+                                  externally_delivered, trace_id, traced_at)
+            VALUES (%(fault)s, %(subject)s, %(entity_kind)s, %(entity_ref)s,
+                    %(started_at)s, %(last_seen_at)s,
+                    %(ended_at)s, %(severity)s, %(peak_score)s, %(fingerprint)s,
+                    %(externally_delivered)s, %(trace_id)s, now())
+            RETURNING id
+            """,
+            {
+                "fault": fault_name,
+                "subject": episode.subject,
+                "entity_kind": entity.kind if entity else None,
+                "entity_ref": entity.ref if entity else None,
+                "started_at": episode.started_at,
+                "last_seen_at": episode.last_seen_at,
+                "ended_at": episode.ended_at,
+                "severity": episode.severity,
+                "peak_score": episode.peak_score,
+                "fingerprint": fingerprint,
+                "externally_delivered": externally_delivered,
+                "trace_id": trace_id,
+            },
+        ).fetchone()
+        if inserted is None:  # INSERT … RETURNING always yields the row
+            raise RuntimeError(f"episode insert for {episode.subject} returned no id")
+        _write_evidence(conn, inserted["id"], episode)
+        recorded += _record_events(
+            conn, inserted["id"], fault_name, episode.subject, episode.events
         )
     if read_through is not None:
         advance_cursor(conn, fault_name, read_through)
