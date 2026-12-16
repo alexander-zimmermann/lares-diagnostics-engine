@@ -315,7 +315,8 @@ Traces are read off an in-memory exporter: one root per CLI run with a span
 per fault (`test_subcommands`), `traceparent` on every publish
 (`test_nats_publisher`), and the run's trace id handed to the store
 (`test_runner`) and stamped on the rows that run changed
-(`test_episode_store`). The declared copies are read off a recording
+(`test_episode_store`), which also holds the order an apply writes in:
+rows that end before rows that open. The declared copies are read off a recording
 connection (`test_declared_copies`); what a pull job or the stored
 expectation publishes is read off the patched publisher
 (`test_forecast_solar`, `test_forecast_weather`, `test_satellite_radiation`,
