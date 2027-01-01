@@ -352,7 +352,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.5.0" },
-    { name = "nats-bridge-core", git = "https://github.com/alexander-zimmermann/nats-bridge-core?rev=v0.12.0" },
+    { name = "nats-bridge-core", git = "https://github.com/alexander-zimmermann/nats-bridge-core?rev=v0.13.0" },
     { name = "nats-py", extras = ["nkeys"], specifier = ">=2.17.0" },
     { name = "opentelemetry-api", specifier = ">=1.46.2" },
     { name = "opentelemetry-sdk", specifier = ">=1.46.2" },
@@ -453,8 +453,8 @@ wheels = [
 
 [[package]]
 name = "nats-bridge-core"
-version = "0.12.0"
-source = { git = "https://github.com/alexander-zimmermann/nats-bridge-core?rev=v0.12.0#a85ddfb0116f0a675da4b2885684e3ee9d09ae02" }
+version = "0.13.0"
+source = { git = "https://github.com/alexander-zimmermann/nats-bridge-core?rev=v0.13.0#33a317a65c0e31b9d7769a2494a0b1ede956fccb" }
 dependencies = [
     { name = "jsonschema" },
     { name = "nats-py", extra = ["nkeys"] },
